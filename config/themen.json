@@ -1,0 +1,16 @@
+{
+  "_hinweis": "Themen, die Leserinnen und Leser ankreuzen können. Die 'id' darf sich nicht ändern, der 'titel' schon.",
+  "themen": [
+    {"id": "strategie", "titel": "Wissenschaftspolitik und Strategie", "beschreibung": "Pakte, Exzellenzstrategie, Haushalte, Empfehlungen von Wissenschaftsrat und GWK"},
+    {"id": "dfg", "titel": "DFG-Programme", "beschreibung": "Neue oder geänderte DFG-Programme, Ausschreibungen, Entscheidungen der DFG"},
+    {"id": "verbund", "titel": "Koordinierte Programme und Exzellenzstrategie", "beschreibung": "Sonderforschungsbereiche, Graduiertenkollegs, Forschungsgruppen, Schwerpunktprogramme der DFG und Exzellenzstrategie: Großvorhaben mit langer Vorbereitung, Begutachtung und Laufzeit"},
+    {"id": "infrastruktur", "titel": "Forschungsinfrastruktur", "beschreibung": "Großgeräte und Infrastrukturprogramme auf allen Ebenen: Forschungsgroßgeräte nach Art. 91b GG (DFG), Infrastrukturprogramme von Bund und Land, EU-Forschungsinfrastrukturen"},
+    {"id": "bund", "titel": "Bundesförderung", "beschreibung": "Förderrichtlinien und Programme von BMFTR und anderen Bundesministerien"},
+    {"id": "eu", "titel": "EU-Förderung", "beschreibung": "Horizon Europe, ERC, MSCA, nächstes Rahmenprogramm (FP10), EU-Forschungspolitik"},
+    {"id": "nachwuchs", "titel": "Nachwuchsförderung", "beschreibung": "Programme für Promovierende, Postdocs und Nachwuchsgruppenleitungen: z. B. Emmy Noether, Heisenberg, Graduiertenkollegs (DFG), ERC Starting Grants, MSCA (EU), Tenure-Track, Landesprogramme, Stiftungen"},
+    {"id": "stiftungen", "titel": "Stiftungsförderung", "beschreibung": "Programme, neue Schwerpunkte und strategische Neuausrichtung von Stiftungen wie Carl-Zeiss-Stiftung, VolkswagenStiftung, Klaus Tschira Stiftung, Vector Stiftung, auch regionale Stiftungen"},
+    {"id": "rahmen", "titel": "Rahmenbedingungen", "beschreibung": "Vergaberecht, Overhead/Programmpauschale, Wissenschaftszeitvertragsgesetz, Zuwendungsrecht"},
+    {"id": "transfer", "titel": "Transfer und Ausgründungen", "beschreibung": "Wissens- und Technologietransfer, Start-ups, Kooperation mit Unternehmen"},
+    {"id": "land", "titel": "Landespolitik", "beschreibung": "Wissenschaftspolitik und Förderung im eigenen Bundesland"}
+  ]
+}

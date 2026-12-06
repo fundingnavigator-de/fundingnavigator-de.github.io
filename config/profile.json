@@ -1,0 +1,29 @@
+{
+  "_hinweis": "Ein Eintrag pro Leserin/Leser. 'themen' sind ids aus themen.json. 'ebenen' ist eine Auswahl aus EU, Bund, Land. 'telegram_chat_id' ist optional; ohne sie wird der Digest nur als Datei im Ordner 'ausgabe' gespeichert.",
+  "profile": [
+    {
+      "name": "Beispiel BW, alles",
+      "bundesland": "BW",
+      "ebenen": ["EU", "Bund", "Land", "Stiftung"],
+      "themen": ["strategie", "dfg", "bund", "eu", "nachwuchs", "stiftungen", "rahmen", "transfer", "land"],
+      "mit_erklaerungen": true,
+      "telegram_chat_id": ""
+    },
+    {
+      "name": "Beispiel Nachwuchsförderung national",
+      "bundesland": "BW",
+      "ebenen": ["Bund", "Land"],
+      "themen": ["nachwuchs"],
+      "mit_erklaerungen": true,
+      "telegram_chat_id": ""
+    },
+    {
+      "name": "Beispiel EU-Referentin",
+      "bundesland": "NW",
+      "ebenen": ["EU"],
+      "themen": ["eu", "nachwuchs", "strategie"],
+      "mit_erklaerungen": false,
+      "telegram_chat_id": ""
+    }
+  ]
+}

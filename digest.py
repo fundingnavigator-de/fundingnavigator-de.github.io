@@ -1,0 +1,356 @@
+"""
+Wochen-Digest Forschungsförderung – Prototyp
+
+Ablauf:
+  1. RSS-Feeds aus config/quellen.json einlesen (nur Meldungen der letzten 7 Tage)
+  2. Einmal pro Woche alle Meldungen mit einem Sprachmodell (Google Gemini,
+     kostenloses Kontingent) einordnen: Themen, "Was / Warum wichtig / Was heißt
+     das für mich", Hintergrund für neue Kolleginnen und Kollegen, Trend der Woche
+  3. Für jedes Profil aus config/profile.json einen eigenen Digest zusammensetzen
+     (nach Themen und Bundesland gefiltert)
+  4. Digest als HTML-Datei in den Ordner "ausgabe" schreiben und, falls
+     eingerichtet, per Telegram verschicken
+
+Ohne GEMINI_API_KEY läuft das Skript trotzdem: Es listet die Meldungen dann ohne
+KI-Zusammenfassung auf. So lässt sich alles kostenlos und risikolos testen.
+
+Umgebungsvariablen (bei GitHub unter Settings > Secrets eintragen):
+  GEMINI_API_KEY      Schlüssel für die Gemini-API (optional)
+  GEMINI_MODEL        Modellname, Standard: gemini-2.5-flash
+  TELEGRAM_BOT_TOKEN  Token des Telegram-Bots (optional)
+  TAGE                Zeitraum in Tagen, Standard: 7
+"""
+
+import calendar
+import html
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import feedparser
+import requests
+
+BASIS = Path(__file__).resolve().parent
+CONFIG = BASIS / "config"
+AUSGABE = BASIS / "ausgabe"
+
+TAGE = int(os.environ.get("TAGE", "7"))
+MAX_MELDUNGEN = 80  # Obergrenze, damit die Anfrage im Gratiskontingent bleibt
+EBENEN_REIHENFOLGE = ["EU", "Bund", "Land", "Stiftung"]
+
+
+# ---------------------------------------------------------------------------
+# 1. Feeds einlesen
+# ---------------------------------------------------------------------------
+
+def lade_json(name):
+    with open(CONFIG / name, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def sammle_meldungen(quellen):
+    grenze = time.time() - TAGE * 86400
+    meldungen, gesehen = [], set()
+
+    for quelle in quellen:
+        try:
+            feed = feedparser.parse(
+                quelle["url"],
+                request_headers={"User-Agent": "Mozilla/5.0 (Digest-Prototyp)"},
+            )
+        except Exception as fehler:  # ein kaputter Feed soll nicht alles stoppen
+            print(f"  ! {quelle['name']}: {fehler}")
+            continue
+
+        if feed.bozo and not feed.entries:
+            print(f"  ! {quelle['name']}: Feed nicht lesbar ({feed.bozo_exception})")
+            continue
+
+        anzahl = 0
+        for eintrag in feed.entries:
+            link = eintrag.get("link", "")
+            if not link or link in gesehen:
+                continue
+            datum = eintrag.get("published_parsed") or eintrag.get("updated_parsed")
+            zeitpunkt = calendar.timegm(datum) if datum else None
+            if zeitpunkt and zeitpunkt < grenze:
+                continue
+            gesehen.add(link)
+            meldungen.append({
+                "titel": eintrag.get("title", "(ohne Titel)").strip(),
+                "link": link,
+                "text": bereinige(eintrag.get("summary", ""))[:600],
+                "datum": datetime.fromtimestamp(zeitpunkt, timezone.utc).strftime("%d.%m.%Y") if zeitpunkt else "",
+                "zeitpunkt": zeitpunkt or 0,
+                "quelle": quelle["name"],
+                "ebene": quelle["ebene"],
+                "bundeslaender": quelle.get("bundeslaender", []),
+                "standard_thema": quelle.get("standard_thema", "strategie"),
+            })
+            anzahl += 1
+        print(f"  {quelle['name']}: {anzahl} neue Meldungen")
+
+    meldungen.sort(key=lambda m: m["zeitpunkt"], reverse=True)
+    return meldungen[:MAX_MELDUNGEN]
+
+
+def bereinige(text):
+    """Entfernt HTML-Tags aus Feed-Texten."""
+    import re
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    return html.unescape(re.sub(r"\s+", " ", text)).strip()
+
+
+# ---------------------------------------------------------------------------
+# 2. Einordnen – mit KI oder einfach nach Quelle
+# ---------------------------------------------------------------------------
+
+def einfache_analyse(meldungen):
+    return {
+        "top": [],
+        "trend_der_woche": "",
+        "meldungen": [
+            {"index": i, "themen": [m["standard_thema"]], "relevant": True}
+            for i, m in enumerate(meldungen)
+        ],
+    }
+
+
+def ki_analyse(meldungen, themen, api_key):
+    themenliste = "\n".join(f"- {t['id']}: {t['titel']} ({t['beschreibung']})" for t in themen)
+    eintraege = "\n\n".join(
+        f"[{i}] Quelle: {m['quelle']} | Ebene: {m['ebene']}"
+        f"{' | Gilt für: ' + ', '.join(m['bundeslaender']) if m['bundeslaender'] else ''}\n"
+        f"Titel: {m['titel']}\nText: {m['text']}"
+        for i, m in enumerate(meldungen)
+    )
+
+    prompt = f"""Du unterstützt Forschungsreferentinnen und -referenten an deutschen Hochschulen.
+Sie stecken oft tief im operativen Alltag. Der Wochen-Digest soll ihnen das strategische
+Gesamtbild vermitteln: Was passiert in der Forschungs- und Förderpolitik, und warum ist das wichtig?
+
+Ordne jede Meldung unten ein. Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache.
+Fachbegriffe und Abkürzungen beim ersten Auftreten kurz erklären. Erfinde nichts:
+Wenn der Text etwas nicht hergibt, lass es weg.
+
+Themen (nur diese ids verwenden):
+{themenliste}
+
+Antworte ausschließlich mit JSON in genau dieser Form:
+{{
+  "top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen],
+  "trend_der_woche": "2-4 kurze Sätze in einfacher Sprache: Welche Entwicklung zieht sich durch die Woche, welcher Zusammenhang? Nur Aussagen, die die Meldungen belegen.",
+  "trend_quellen": [Indizes der Meldungen, auf die sich der Trend stützt],
+  "meldungen": [
+    {{
+      "index": 0,
+      "themen": ["id", ...],
+      "relevant": true/false (false bei reinen Personalien, Preisverleihungen ohne Förderbezug, Veranstaltungshinweisen),
+      "was": "1-2 Sätze: Was ist passiert?",
+      "warum": "1-2 Sätze: Warum ist das wichtig, welcher größere Zusammenhang?",
+      "bedeutung": "1 Satz: Was heißt das für die Arbeit in der Forschungsförderung an Hochschulen?",
+      "hintergrund": "2-3 Sätze Hintergrundwissen für neue Kolleginnen und Kollegen (Begriffe, Akteure, Vorgeschichte)"
+    }}
+  ]
+}}
+
+Meldungen:
+{eintraege}
+"""
+    modell = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{modell}:generateContent"
+    antwort = requests.post(
+        url,
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        },
+        timeout=300,
+    )
+    antwort.raise_for_status()
+    text = antwort.json()["candidates"][0]["content"]["parts"][0]["text"]
+    return json.loads(text)
+
+
+# ---------------------------------------------------------------------------
+# 3. Digest pro Profil zusammensetzen
+# ---------------------------------------------------------------------------
+
+def auswahl_fuer_profil(meldungen, analyse, profil):
+    gewuenscht = set(profil["themen"])
+    ebenen = set(profil.get("ebenen", EBENEN_REIHENFOLGE))
+    auswahl = []
+    for a in analyse["meldungen"]:
+        i = a.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(meldungen) or not a.get("relevant", True):
+            continue
+        m = meldungen[i]
+        if m["ebene"] not in ebenen:
+            continue
+        # Regionale Quellen (Land, regionale Stiftungen) nur für Profile aus diesen Ländern
+        if m["bundeslaender"] and profil.get("bundesland") not in m["bundeslaender"]:
+            continue
+        if not gewuenscht.intersection(a.get("themen", [])):
+            continue
+        auswahl.append({**m, **a})
+    return auswahl
+
+
+def e(text):
+    return html.escape(text or "")
+
+
+def trend_belege(meldungen, analyse):
+    """Liefert die Meldungen, auf die sich der Trend der Woche stützt, nummeriert ab 1."""
+    belege = []
+    for i in analyse.get("trend_quellen", []):
+        if isinstance(i, int) and 0 <= i < len(meldungen):
+            belege.append((len(belege) + 1, meldungen[i]))
+    return belege
+
+
+def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
+    nach_index = {m["index"]: m for m in auswahl}
+    top = [nach_index[i] for i in analyse.get("top", []) if i in nach_index]
+    erkl = profil.get("mit_erklaerungen", False)
+
+    def block(m):
+        teile = [f'<p style="margin:0 0 4px"><a href="{e(m["link"])}" style="color:#1a4d8f;font-weight:bold">{e(m["titel"])}</a>'
+                 f'<br><span style="color:#777;font-size:12px">{e(m["quelle"])}{" · " + m["datum"] if m["datum"] else ""}'
+                 f' · {e(", ".join(themen_titel.get(t, t) for t in m.get("themen", [])))}</span></p>']
+        if m.get("was"):
+            teile.append(f'<p style="margin:2px 0"><b>Was:</b> {e(m["was"])}</p>')
+        if m.get("warum"):
+            teile.append(f'<p style="margin:2px 0"><b>Warum wichtig:</b> {e(m["warum"])}</p>')
+        if m.get("bedeutung"):
+            teile.append(f'<p style="margin:2px 0"><b>Für die Praxis:</b> {e(m["bedeutung"])}</p>')
+        if erkl and m.get("hintergrund"):
+            teile.append(f'<p style="margin:4px 0;padding:6px 8px;background:#f4f6f9;font-size:13px">'
+                         f'<b>Hintergrund:</b> {e(m["hintergrund"])}</p>')
+        return '<div style="margin:0 0 18px">' + "".join(teile) + "</div>"
+
+    teile = [f'<h1 style="font-size:22px;margin:0 0 4px">Wochen-Digest Forschungsförderung</h1>'
+             f'<p style="color:#777;margin:0 0 20px">KW {kw} · Profil: {e(profil["name"])}</p>']
+
+    if not auswahl:
+        teile.append("<p>Diese Woche gab es zu deinen Themen keine neuen Meldungen.</p>")
+    else:
+        if top:
+            teile.append('<h2 style="font-size:18px;border-bottom:2px solid #1a4d8f">Die wichtigsten Entwicklungen</h2>')
+            teile += [block(m) for m in top]
+        for ebene in EBENEN_REIHENFOLGE:
+            rest = [m for m in auswahl if m["ebene"] == ebene and m not in top]
+            if rest:
+                teile.append(f'<h2 style="font-size:18px;border-bottom:1px solid #ccc">{ebene}</h2>')
+                teile += [block(m) for m in rest]
+        if analyse.get("trend_der_woche"):
+            belege = trend_belege(meldungen_alle, analyse)
+            if belege:  # Quellenpflicht: ohne Belege kein Trend
+                links = " ".join(f'<a href="{e(m["link"])}" style="color:#1a4d8f">[{n}]</a>' for n, m in belege)
+                teile.append('<h2 style="font-size:18px;border-bottom:1px solid #ccc">Trend der Woche</h2>'
+                             f'<p>{e(analyse["trend_der_woche"])} <span style="font-size:12px">Quellen: {links}</span></p>')
+
+    teile.append('<p style="color:#999;font-size:12px;margin-top:30px">Zusammenfassungen automatisch erstellt. '
+                 'Für Entscheidungen bitte immer die verlinkte Originalquelle prüfen.</p>')
+    return ('<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Wochen-Digest</title></head>'
+            '<body style="font-family:Arial,sans-serif;max-width:680px;margin:20px auto;padding:0 16px;'
+            'color:#222;line-height:1.45">' + "".join(teile) + "</body></html>")
+
+
+def baue_telegram(profil, auswahl, analyse, kw, meldungen_alle):
+    """Kurzfassung für Telegram: Titel, Link und ein Satz pro Meldung."""
+    zeilen = [f"<b>Wochen-Digest Forschungsförderung – KW {kw}</b>"]
+    for ebene in EBENEN_REIHENFOLGE:
+        teil = [m for m in auswahl if m["ebene"] == ebene]
+        if teil:
+            zeilen.append(f"\n<b>{ebene}</b>")
+            for m in teil:
+                satz = f"\n{e(m['was'])}" if m.get("was") else ""
+                zeilen.append(f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>{satz}')
+    belege = trend_belege(meldungen_alle, analyse)
+    if analyse.get("trend_der_woche") and belege:
+        links = " ".join(f'<a href="{e(m["link"])}">[{n}]</a>' for n, m in belege)
+        zeilen.append(f"\n<b>Trend der Woche</b>\n{e(analyse['trend_der_woche'])}\nQuellen: {links}")
+    if len(zeilen) == 1:
+        zeilen.append("Diese Woche keine neuen Meldungen zu deinen Themen.")
+    return zeilen
+
+
+def sende_telegram(token, chat_id, zeilen):
+    # Telegram erlaubt max. 4096 Zeichen pro Nachricht, daher in Stücke teilen
+    stuecke, aktuell = [], ""
+    for z in zeilen:
+        if len(aktuell) + len(z) + 1 > 3900:
+            stuecke.append(aktuell)
+            aktuell = ""
+        aktuell += z + "\n"
+    stuecke.append(aktuell)
+    for s in stuecke:
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            json={"chat_id": chat_id, "text": s, "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=30,
+        )
+        r.raise_for_status()
+
+
+# ---------------------------------------------------------------------------
+# Hauptprogramm
+# ---------------------------------------------------------------------------
+
+def main():
+    quellen = lade_json("quellen.json")["quellen"]
+    themen = lade_json("themen.json")["themen"]
+    profile = lade_json("profile.json")["profile"]
+    themen_titel = {t["id"]: t["titel"] for t in themen}
+    kw = datetime.now().isocalendar()[1]
+
+    print(f"1. Feeds einlesen (letzte {TAGE} Tage)")
+    meldungen = sammle_meldungen(quellen)
+    print(f"   {len(meldungen)} Meldungen insgesamt")
+
+    print("2. Einordnen")
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    analyse = None
+    if api_key and meldungen:
+        try:
+            analyse = ki_analyse(meldungen, themen, api_key)
+            print("   mit KI eingeordnet")
+        except Exception as fehler:
+            print(f"   ! KI nicht erreichbar ({fehler}), nutze einfache Einordnung")
+    if analyse is None:
+        analyse = einfache_analyse(meldungen)
+        if not api_key:
+            print("   ohne KI (kein GEMINI_API_KEY gesetzt)")
+
+    AUSGABE.mkdir(exist_ok=True)
+    with open(AUSGABE / "analyse.json", "w", encoding="utf-8") as f:
+        json.dump({"meldungen": meldungen, "analyse": analyse}, f, ensure_ascii=False, indent=2)
+
+    print("3. Digests erstellen")
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    fehler_gesamt = 0
+    for profil in profile:
+        auswahl = auswahl_fuer_profil(meldungen, analyse, profil)
+        dateiname = "digest_" + "".join(c if c.isalnum() else "_" for c in profil["name"]) + ".html"
+        (AUSGABE / dateiname).write_text(baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen), encoding="utf-8")
+        status = f"{len(auswahl)} Meldungen → ausgabe/{dateiname}"
+        chat_id = str(profil.get("telegram_chat_id", "")).strip()
+        if token and chat_id:
+            try:
+                sende_telegram(token, chat_id, baue_telegram(profil, auswahl, analyse, kw, meldungen))
+                status += ", per Telegram verschickt"
+            except Exception as fehler:
+                status += f", ! Telegram-Fehler: {fehler}"
+                fehler_gesamt += 1
+        print(f"   {profil['name']}: {status}")
+
+    return 1 if fehler_gesamt else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
