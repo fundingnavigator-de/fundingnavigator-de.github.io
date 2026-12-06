@@ -1,0 +1,26 @@
+name: Wochen-Digest
+
+on:
+  schedule:
+    # Jeden Montag um 6:17 Uhr UTC (= 7:17 Uhr Winterzeit, 8:17 Uhr Sommerzeit)
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}  # erlaubt einen Start per Knopfdruck zum Testen
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python digest.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: digest
+          path: ausgabe/
