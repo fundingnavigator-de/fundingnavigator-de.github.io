@@ -188,26 +188,51 @@ def llm_einstellungen():
 
 
 def frage_llm(einstellungen, prompt):
+    """Fragt das Sprachmodell und liefert die JSON-Antwort als Python-Daten.
+    Bis zu 4 Versuche. Gründe für Wiederholung:
+      429 = Gratisgrenze erreicht (warten), 400 = Antwort des Modells war kein gültiges JSON
+      (beim Anbieter geprüft), kaputtes JSON beim Einlesen. Ab dem 3. Versuch ohne die strenge
+      JSON-Prüfung des Anbieters; dann prüfen wir selbst."""
     url, modell, schluessel = einstellungen
-    for versuch in range(3):
-        antwort = requests.post(
-            url,
-            headers={"Authorization": f"Bearer {schluessel}", "Content-Type": "application/json"},
-            json={
-                "model": modell,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.2,
-                "response_format": {"type": "json_object"},
-            },
-            timeout=300,
-        )
+    letzter_fehler = ""
+    for versuch in range(4):
+        daten = {
+            "model": modell,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2 if versuch == 0 else 0.4,
+        }
+        if versuch < 2:
+            daten["response_format"] = {"type": "json_object"}
+        try:
+            antwort = requests.post(
+                url,
+                headers={"Authorization": f"Bearer {schluessel}", "Content-Type": "application/json"},
+                json=daten,
+                timeout=300,
+            )
+        except requests.RequestException as fehler:
+            letzter_fehler = f"Verbindung: {fehler}"
+            time.sleep(20)
+            continue
         if antwort.status_code == 429:  # Gratisgrenze erreicht: kurz warten, neu versuchen
+            letzter_fehler = "429 Gratisgrenze"
             time.sleep(60)
             continue
-        antwort.raise_for_status()
-        text = antwort.json()["choices"][0]["message"]["content"]
-        return json.loads(text[text.index("{"): text.rindex("}") + 1])
-    raise RuntimeError("Gratisgrenze des Anbieters mehrfach erreicht")
+        if antwort.status_code >= 400:
+            letzter_fehler = f"{antwort.status_code}: {antwort.text[:300]}"
+            print(f"   ! Anbieter-Fehler (Versuch {versuch + 1}): {letzter_fehler}")
+            if antwort.status_code in (401, 403, 404):  # Schlüssel/Modell falsch: Wiederholen hilft nicht
+                break
+            time.sleep(10)
+            continue
+        try:
+            text = antwort.json()["choices"][0]["message"]["content"]
+            return json.loads(text[text.index("{"): text.rindex("}") + 1])
+        except (ValueError, KeyError, IndexError) as fehler:
+            letzter_fehler = f"Antwort nicht lesbar: {fehler}"
+            print(f"   ! {letzter_fehler} (Versuch {versuch + 1})")
+            time.sleep(10)
+    raise RuntimeError(f"Sprachmodell nach mehreren Versuchen ohne gültige Antwort ({letzter_fehler})")
 
 
 GRUNDREGELN = """Du unterstützt Forschungsreferentinnen und -referenten an deutschen Universitäten und Hochschulen.
@@ -235,11 +260,9 @@ def ki_analyse(meldungen, themen, einstellungen):
     seitenliste = "\n".join(f"- {w['id']}: {w['titel']}" for w in WEITERLESEN)
     ergebnisse = []
 
-    # Schritt A: Meldungen portionsweise einordnen (passt in die Gratisgrenzen)
-    for start in range(0, len(meldungen), PORTION):
-        if start:
-            time.sleep(PAUSE)
-        teil = list(enumerate(meldungen))[start:start + PORTION]
+    fehlgeschlagen = []
+
+    def bau_prompt(teil):
         eintraege = "\n\n".join(
             f"[{i}] Quelle: {m['quelle']} | Ebene: {m['ebene']}"
             f"{' | Gilt für: ' + ', '.join(m['bundeslaender']) if m['bundeslaender'] else ''}\n"
@@ -272,8 +295,34 @@ Weiterlesen (nur diese ids verwenden, keine eigenen Links):
 
 Meldungen:
 {eintraege}"""
-        ergebnisse += frage_llm(einstellungen, prompt).get("meldungen", [])
-        print(f"   Meldungen {start + 1}-{start + len(teil)} eingeordnet")
+        return prompt
+
+    # Schritt A: Meldungen portionsweise einordnen (passt in die Gratisgrenzen).
+    # Scheitert eine Portion, wird sie halbiert und neu versucht. Scheitert eine einzelne
+    # Meldung, bekommt nur sie die einfache Einordnung; der Rest behält die KI-Texte.
+    warteschlange = [list(enumerate(meldungen))[s:s + PORTION] for s in range(0, len(meldungen), PORTION)]
+    erste = True
+    while warteschlange:
+        teil = warteschlange.pop(0)
+        if not erste:
+            time.sleep(PAUSE)
+        erste = False
+        try:
+            ergebnisse += frage_llm(einstellungen, bau_prompt(teil)).get("meldungen", [])
+            print(f"   Meldungen {teil[0][0] + 1}-{teil[-1][0] + 1} eingeordnet")
+        except Exception as fehler:
+            if len(teil) > 1:
+                mitte = len(teil) // 2
+                print(f"   ! Portion {teil[0][0] + 1}-{teil[-1][0] + 1} gescheitert, versuche kleinere Portionen")
+                warteschlange[:0] = [teil[:mitte], teil[mitte:]]
+            else:
+                i, m = teil[0]
+                print(f"   ! Meldung {i + 1} nicht eingeordnet: {fehler}")
+                fehlgeschlagen.append((i, str(fehler)[:300]))
+                ergebnisse.append({"index": i, "themen": [m["standard_thema"]], "relevant": True,
+                                   "art": m["standard_art"]})
+    if len(fehlgeschlagen) == len(meldungen):
+        raise RuntimeError(fehlgeschlagen[0][1])
 
     # Schritt B: Wichtigste Meldungen und Trend der Woche aus den Kurzfassungen
     kurz = "\n".join(
@@ -293,9 +342,13 @@ Hier sind die Meldungen der Woche als Kurzfassung. JSON-Form:
 Nur Punkte, die die Meldungen belegen. Inhaltliche Meldungen haben Vorrang vor einzelnen Ausschreibungen.
 
 {kurz}"""
-        gesamt.update(frage_llm(einstellungen, prompt))
+        try:
+            gesamt.update(frage_llm(einstellungen, prompt))
+        except Exception as fehler:  # ohne Trend weitermachen, statt alles zu verlieren
+            print(f"   ! Trend der Woche nicht erstellt: {fehler}")
+            fehlgeschlagen.append((None, f"Trend der Woche: {str(fehler)[:300]}"))
 
-    return {**gesamt, "meldungen": ergebnisse}
+    return {**gesamt, "meldungen": ergebnisse, "ki_fehler": fehlgeschlagen}
 
 
 # ---------------------------------------------------------------------------
@@ -728,13 +781,14 @@ def main():
 
     print("2. Einordnen")
     einstellungen = llm_einstellungen()
-    analyse, mit_ki = None, False
+    analyse, mit_ki, ki_fehler = None, False, ""
     if einstellungen and meldungen:
         try:
             analyse = ki_analyse(meldungen, themen, einstellungen)
             mit_ki = True
             print(f"   mit KI eingeordnet ({einstellungen[1]})")
         except Exception as fehler:
+            ki_fehler = str(fehler)[:500]
             print(f"   ! KI nicht erreichbar ({fehler}), nutze einfache Einordnung")
     if analyse is None:
         analyse = einfache_analyse(meldungen)
@@ -743,7 +797,14 @@ def main():
 
     print("3. Qualitätsprüfung")
     bericht = []
+    if not mit_ki:
+        grund = ki_fehler or ("kein API-Schlüssel hinterlegt" if not einstellungen else "keine Meldungen")
+        bericht.append((None, "KI", "fehler",
+                        f"Keine KI-Einordnung und keine Prüfung. Entwurf enthält nur Titel. Grund: {grund}. "
+                        "Nicht veröffentlichen, sondern den Lauf später neu starten."))
     if mit_ki:
+        for i, grund in analyse.get("ki_fehler", []):
+            bericht.append((i, "KI", "fehler", f"Nur einfache Einordnung (nur Titel). Grund: {grund}"))
         kandidaten_weiterlesen(meldungen, analyse)
         bericht += pruefung.regel_korrekturen(meldungen, analyse)
         time.sleep(PAUSE)
