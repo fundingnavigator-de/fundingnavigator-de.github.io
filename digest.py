@@ -184,15 +184,19 @@ def frage_llm(einstellungen, prompt):
     raise RuntimeError("Gratisgrenze des Anbieters mehrfach erreicht")
 
 
-GRUNDREGELN = """Du unterstützt Forschungsreferentinnen und -referenten an deutschen Hochschulen.
+GRUNDREGELN = """Du unterstützt Forschungsreferentinnen und -referenten an deutschen Universitäten und Hochschulen.
 Sie stecken oft tief im operativen Alltag. Der Wochenüberblick soll ihnen das strategische
 Gesamtbild vermitteln: Was passiert in der Forschungs- und Förderpolitik, und warum ist das wichtig?
 Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache. Fachbegriffe und Abkürzungen
 beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg.
 Stil für "was", "warum" und "bedeutung": Telegrammstil. Stichpunktartig, ohne Füllwörter,
 ohne Artikel wo verzichtbar, Fakten zuerst, höchstens etwa 20 Wörter pro Feld.
-Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Hochschulen in BW; Frist 15.03.2027."
+Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Universitäten und Hochschulen in BW; Frist 15.03.2027."
 "hintergrund" dagegen in kurzen, vollständigen Sätzen, damit Neulinge folgen können.
+Begriffe: Orientiere dich an der Terminologie der DFG. Schreibe "Universitäten und Hochschulen" statt nur
+"Hochschulen"; "Forschungseinrichtungen", wenn auch außeruniversitäre Einrichtungen (z. B. Helmholtz,
+Fraunhofer, Max Planck, Leibniz) gemeint sind. Programmnamen genau so, wie der Fördergeber sie verwendet
+(z. B. Sachbeihilfe, Sonderforschungsbereich, Graduiertenkolleg, Emmy Noether-Programm).
 Antworte ausschließlich mit gültigem JSON."""
 
 
@@ -227,7 +231,7 @@ JSON-Form:
   "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Veranstaltungshinweisen),
   "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang?",
-  "bedeutung": "Telegrammstil: Was heißt das für die Forschungsförderung an Hochschulen?",
+  "bedeutung": "Telegrammstil: Was heißt das für die Forschungsförderung an Universitäten und Hochschulen?",
   "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen",
   "weiterlesen": [bis zu 2 ids aus der Liste "Weiterlesen", die den Hintergrund vertiefen; keine passende: []]
 }}]}}
@@ -287,11 +291,148 @@ def auswahl_fuer_profil(meldungen, analyse, profil):
     return auswahl
 
 
+# Eingebaute Grundliste geprüfter Seiten. Liegt config/weiterlesen.json vor, gilt diese Datei.
+WEITERLESEN_STANDARD = [
+    {
+        "id": "era-act",
+        "titel": "EU-Kommission: European Research Area (ERA) Act",
+        "url": "https://research-and-innovation.ec.europa.eu/strategy/support-policy-making/shaping-eu-research-and-innovation-policy/european-research-area-era-act_en",
+        "stichworte": [
+            "ERA Act",
+            "ERA-Act",
+            "ERA-Gesetz",
+            "European Research Area Act"
+        ]
+    },
+    {
+        "id": "era",
+        "titel": "EU-Kommission: Was ist der Europäische Forschungsraum (ERA)?",
+        "url": "https://research-and-innovation.ec.europa.eu/strategy/strategy-research-and-innovation/our-digital-future/european-research-area_en",
+        "stichworte": [
+            "European Research Area",
+            "Europäischer Forschungsraum",
+            "Europäischen Forschungsraum",
+            "(ERA)"
+        ]
+    },
+    {
+        "id": "dfg-programme",
+        "titel": "DFG: Übersicht aller Förderprogramme",
+        "url": "https://dfg.de/en/research_funding/programmes",
+        "stichworte": [
+            "DFG",
+            "Sachbeihilfe",
+            "Sonderforschungsbereich",
+            "Graduiertenkolleg",
+            "Emmy Noether",
+            "Heisenberg",
+            "Forschungsgruppe",
+            "Schwerpunktprogramm"
+        ]
+    },
+    {
+        "id": "exzellenzstrategie-dfg",
+        "titel": "DFG: Exzellenzstrategie",
+        "url": "https://www.dfg.de/excellence_strategy",
+        "stichworte": [
+            "Exzellenzstrategie",
+            "Exzellenzcluster",
+            "Exzellenzuniversität"
+        ]
+    },
+    {
+        "id": "exzellenzstrategie-bmftr",
+        "titel": "BMFTR: Exzellenzstrategie",
+        "url": "https://www.bmftr.bund.de/EN/Research/ScienceSystem/HigherEducationInstitutions/ExcellenceStrategy/excellencestrategy.html",
+        "stichworte": [
+            "Exzellenzstrategie",
+            "GWK"
+        ]
+    },
+    {
+        "id": "horizon-europe",
+        "titel": "EU-Kommission: Was ist Horizon Europe?",
+        "url": "https://research-and-innovation.ec.europa.eu/funding/funding-opportunities/funding-programmes-and-open-calls/horizon-europe_en",
+        "stichworte": [
+            "Horizon Europe",
+            "ERC",
+            "MSCA",
+            "Rahmenprogramm",
+            "FP10",
+            "EIC"
+        ]
+    },
+    {
+        "id": "eu-programme",
+        "titel": "EU-Kommission: Förderprogramme und offene Ausschreibungen",
+        "url": "https://research-and-innovation.ec.europa.eu/funding/funding-opportunities/funding-programmes-and-open-calls_en",
+        "stichworte": [
+            "Call",
+            "Ausschreibung",
+            "EU-Förderung"
+        ]
+    },
+    {
+        "id": "wisszeitvg",
+        "titel": "BMFTR: Wissenschaftszeitvertragsgesetz",
+        "url": "https://www.bmftr.bund.de/wisszeitvg",
+        "stichworte": [
+            "Wissenschaftszeitvertragsgesetz",
+            "WissZeitVG",
+            "Befristung"
+        ]
+    },
+    {
+        "id": "programmpauschale",
+        "titel": "BMFTR: DFG-Programmpauschale",
+        "url": "https://bmbf.de/EN/Research/ScienceSystem/ResearchOrganizations/DFGOverheadAllowance/dfgoverheadallowance_node.html",
+        "stichworte": [
+            "Programmpauschale",
+            "Overhead",
+            "indirekte Kosten"
+        ]
+    },
+    {
+        "id": "foerderinfo",
+        "titel": "Förderberatung des Bundes: Förderprogramme und Beratung",
+        "url": "https://www.foerderinfo.bund.de",
+        "stichworte": [
+            "Bundesförderung",
+            "Förderrichtlinie",
+            "Bekanntmachung",
+            "BMFTR",
+            "Projektträger"
+        ]
+    },
+    {
+        "id": "gwk",
+        "titel": "Gemeinsame Wissenschaftskonferenz (GWK)",
+        "url": "http://www.gwk-bonn.de",
+        "stichworte": [
+            "GWK",
+            "Pakt",
+            "Bund-Länder",
+            "Zukunftsvertrag"
+        ]
+    },
+    {
+        "id": "kowi",
+        "titel": "KoWi: EU-Förderberatung der Wissenschaftsorganisationen",
+        "url": "https://www.kowi.de",
+        "stichworte": [
+            "KoWi",
+            "EU-Förderung",
+            "Horizon Europe"
+        ]
+    }
+]
+
+
 def lade_weiterlesen():
     try:
         return lade_json("weiterlesen.json")["seiten"]
-    except (FileNotFoundError, KeyError):
-        return []
+    except (FileNotFoundError, KeyError, ValueError):
+        return WEITERLESEN_STANDARD
 
 
 WEITERLESEN = lade_weiterlesen()
