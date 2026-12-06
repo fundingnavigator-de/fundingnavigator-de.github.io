@@ -1,10 +1,13 @@
 name: Wochen-Digest
 
+# Erzeugt jede Woche einen ENTWURF samt Prüfbericht. Verschickt und veröffentlicht nichts.
+# Freigabe danach über den Ablauf "Wochenüberblick veröffentlichen".
+
 on:
   schedule:
     # Jeden Montag um 6:17 Uhr UTC (= 7:17 Uhr Winterzeit, 8:17 Uhr Sommerzeit)
     - cron: "17 6 * * 1"
-  workflow_dispatch: {}  # erlaubt einen Start per Knopfdruck zum Testen
+  workflow_dispatch: {}  # erlaubt einen Start per Knopfdruck
 
 jobs:
   digest:
@@ -20,9 +23,8 @@ jobs:
           LLM_ANBIETER: groq   # später: gemini
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: digest
+          name: entwurf
           path: ausgabe/
