@@ -85,7 +85,7 @@ def sammle_meldungen(quellen):
             meldungen.append({
                 "titel": eintrag.get("title", "(ohne Titel)").strip(),
                 "link": link,
-                "text": bereinige(eintrag.get("summary", ""))[:600],
+                "text": bereinige(eintrag.get("summary", ""))[:900],
                 "datum": datetime.fromtimestamp(zeitpunkt, timezone.utc).strftime("%d.%m.%Y") if zeitpunkt else "",
                 "zeitpunkt": zeitpunkt or 0,
                 "quelle": quelle["name"],
@@ -187,6 +187,10 @@ Sie stecken oft tief im operativen Alltag. Der Wochen-Digest soll ihnen das stra
 Gesamtbild vermitteln: Was passiert in der Forschungs- und Förderpolitik, und warum ist das wichtig?
 Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache. Fachbegriffe und Abkürzungen
 beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg.
+Stil für "was", "warum" und "bedeutung": Telegrammstil. Stichpunktartig, ohne Füllwörter,
+ohne Artikel wo verzichtbar, Fakten zuerst, höchstens etwa 20 Wörter pro Feld.
+Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Hochschulen in BW; Frist 15.03.2027."
+"hintergrund" und "trend_der_woche" dagegen in kurzen, vollständigen Sätzen, damit Neulinge folgen können.
 Antworte ausschließlich mit gültigem JSON."""
 
 
@@ -215,9 +219,9 @@ JSON-Form:
   "index": <Nummer in eckigen Klammern>,
   "themen": ["id", ...],
   "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Veranstaltungshinweisen),
-  "was": "1-2 Sätze: Was ist passiert?",
-  "warum": "1-2 Sätze: Warum ist das wichtig, welcher größere Zusammenhang?",
-  "bedeutung": "1 Satz: Was heißt das für die Arbeit in der Forschungsförderung an Hochschulen?",
+  "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
+  "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang?",
+  "bedeutung": "Telegrammstil: Was heißt das für die Forschungsförderung an Hochschulen?",
   "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen"
 }}]}}
 
