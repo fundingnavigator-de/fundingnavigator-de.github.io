@@ -1,5 +1,5 @@
 """
-Wochen-Digest Forschungsförderung – Prototyp
+Wochenüberblick Forschungsförderung – Prototyp
 
 Ablauf:
   1. RSS-Feeds aus config/quellen.json einlesen (nur Meldungen der letzten 7 Tage)
@@ -116,7 +116,7 @@ def bereinige(text):
 def einfache_analyse(meldungen):
     return {
         "top": [],
-        "trend_der_woche": "",
+        "trend_punkte": [],
         "meldungen": [
             {"index": i, "themen": [m["standard_thema"]], "relevant": True, "art": m["standard_art"]}
             for i, m in enumerate(meldungen)
@@ -185,19 +185,20 @@ def frage_llm(einstellungen, prompt):
 
 
 GRUNDREGELN = """Du unterstützt Forschungsreferentinnen und -referenten an deutschen Hochschulen.
-Sie stecken oft tief im operativen Alltag. Der Wochen-Digest soll ihnen das strategische
+Sie stecken oft tief im operativen Alltag. Der Wochenüberblick soll ihnen das strategische
 Gesamtbild vermitteln: Was passiert in der Forschungs- und Förderpolitik, und warum ist das wichtig?
 Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache. Fachbegriffe und Abkürzungen
 beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg.
 Stil für "was", "warum" und "bedeutung": Telegrammstil. Stichpunktartig, ohne Füllwörter,
 ohne Artikel wo verzichtbar, Fakten zuerst, höchstens etwa 20 Wörter pro Feld.
 Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Hochschulen in BW; Frist 15.03.2027."
-"hintergrund" und "trend_der_woche" dagegen in kurzen, vollständigen Sätzen, damit Neulinge folgen können.
+"hintergrund" dagegen in kurzen, vollständigen Sätzen, damit Neulinge folgen können.
 Antworte ausschließlich mit gültigem JSON."""
 
 
 def ki_analyse(meldungen, themen, einstellungen):
     themenliste = "\n".join(f"- {t['id']}: {t['titel']} ({t['beschreibung']})" for t in themen)
+    seitenliste = "\n".join(f"- {w['id']}: {w['titel']}" for w in WEITERLESEN)
     ergebnisse = []
 
     # Schritt A: Meldungen portionsweise einordnen (passt in die Gratisgrenzen)
@@ -227,8 +228,12 @@ JSON-Form:
   "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang?",
   "bedeutung": "Telegrammstil: Was heißt das für die Forschungsförderung an Hochschulen?",
-  "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen"
+  "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen",
+  "weiterlesen": [bis zu 2 ids aus der Liste "Weiterlesen", die den Hintergrund vertiefen; keine passende: []]
 }}]}}
+
+Weiterlesen (nur diese ids verwenden, keine eigenen Links):
+{seitenliste}
 
 Meldungen:
 {eintraege}"""
@@ -241,15 +246,16 @@ Meldungen:
         for e in ergebnisse
         if isinstance(e.get("index"), int) and 0 <= e["index"] < len(meldungen) and e.get("relevant", True)
     )
-    gesamt = {"top": [], "trend_der_woche": "", "trend_quellen": []}
+    gesamt = {"top": [], "trend_punkte": [], "trend_fazit": ""}
     if kurz:
         time.sleep(PAUSE)
         prompt = f"""{GRUNDREGELN}
 
 Hier sind die Meldungen der Woche als Kurzfassung. JSON-Form:
 {{"top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen; Ausschreibungen und Förderrichtlinien nur, wenn es sich um den Start eines großen, strategisch bedeutsamen neuen Programms handelt],
-  "trend_der_woche": "2-4 kurze Sätze: Welche Entwicklung zieht sich durch die Woche? Nur Aussagen, die die Meldungen belegen.",
-  "trend_quellen": [Indizes der Meldungen, auf die sich der Trend stützt]}}
+  "trend_punkte": [2 bis 4 Einträge der Form {{"text": "Telegrammstil, mit Pfeil für den Zusammenhang, z. B. ERA-Gesetz → weniger Fragmentierung, mehr Talente für Europa", "quellen": [Indizes der Meldungen, die diesen Punkt belegen]}}],
+  "trend_fazit": "1 ganzer, kurzer Satz in einfacher Sprache: Was verbindet diese Entwicklungen?"}}
+Nur Punkte, die die Meldungen belegen. Inhaltliche Meldungen haben Vorrang vor einzelnen Ausschreibungen.
 
 {kurz}"""
         gesamt.update(frage_llm(einstellungen, prompt))
@@ -281,17 +287,46 @@ def auswahl_fuer_profil(meldungen, analyse, profil):
     return auswahl
 
 
+def lade_weiterlesen():
+    try:
+        return lade_json("weiterlesen.json")["seiten"]
+    except (FileNotFoundError, KeyError):
+        return []
+
+
+WEITERLESEN = lade_weiterlesen()
+
+
+def weiterlesen_fuer(m):
+    """Geprüfte Seiten zum Vertiefen: erst die Wahl der KI, sonst Treffer über Stichworte."""
+    nach_id = {w["id"]: w for w in WEITERLESEN}
+    gewaehlt = [nach_id[i] for i in m.get("weiterlesen", []) or [] if i in nach_id]
+    if not gewaehlt:
+        text = " ".join([m.get("titel", ""), m.get("text", ""), m.get("hintergrund", "")]).lower()
+        gewaehlt = [w for w in WEITERLESEN if any(st.lower() in text for st in w.get("stichworte", []))]
+    return gewaehlt[:2]
+
+
 def e(text):
     return html.escape(text or "")
 
 
-def trend_belege(meldungen, analyse):
-    """Liefert die Meldungen, auf die sich der Trend der Woche stützt, nummeriert ab 1."""
-    belege = []
-    for i in analyse.get("trend_quellen", []):
-        if isinstance(i, int) and 0 <= i < len(meldungen):
-            belege.append((len(belege) + 1, meldungen[i]))
-    return belege
+def trend_daten(meldungen, analyse):
+    """Liefert die belegten Trend-Punkte mit fortlaufend nummerierten Quellen und das Fazit.
+    Quellenpflicht: Punkte ohne gültige Quelle fallen weg; ohne Punkte kein Fazit."""
+    nummer, punkte = {}, []
+    for p in analyse.get("trend_punkte", []) or []:
+        if not isinstance(p, dict) or not p.get("text"):
+            continue
+        belege = []
+        for i in p.get("quellen", []):
+            if isinstance(i, int) and 0 <= i < len(meldungen):
+                nummer.setdefault(i, len(nummer) + 1)
+                belege.append((nummer[i], meldungen[i]))
+        if belege:
+            punkte.append((p["text"], belege))
+    fazit = (analyse.get("trend_fazit") or "").strip() if punkte else ""
+    return punkte, fazit
 
 
 # Barrierearme Gestaltung (orientiert an WCAG 2.2, Stufe AA):
@@ -302,31 +337,38 @@ def trend_belege(meldungen, analyse):
 # - klare Überschriften-Hierarchie (h1 > h2 > h3) für Screenreader
 # - dunkler Modus, wenn das Gerät ihn verwendet
 STIL = """
-:root{--bg:#ffffff;--ink:#1a1a1a;--leise:#4a4a4a;--link:#0a4a8f;--linie:#8a8a8a;--kasten:#eef2f7;--akzent:#0a4a8f}
-@media (prefers-color-scheme: dark){:root{--bg:#121417;--ink:#f2f2f2;--leise:#c8c8c8;--link:#9cc8ff;--linie:#7a7a7a;--kasten:#1f252d;--akzent:#9cc8ff}}
+:root{--bg:#fbfaf7;--ink:#222222;--leise:#4a4a4a;--link:#0a4a8f;--linie:#8a8a8a;--kasten:#eeeeec;--akzent:#0a4a8f}
+@media (prefers-color-scheme: dark){:root{--bg:#121417;--ink:#ececec;--leise:#c8c8c8;--link:#9cc8ff;--linie:#7a7a7a;--kasten:#24272c;--akzent:#9cc8ff}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 Verdana,Arial,Helvetica,sans-serif}
-main{max-width:42rem;margin:0 auto;padding:32px 20px 48px}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 "Atkinson Hyperlegible",Verdana,Arial,sans-serif;text-align:left;hyphens:manual;letter-spacing:.01em;word-spacing:.05em}
+main{max-width:38rem;margin:0 auto;padding:32px 20px 48px}
+p,li,dd{max-width:65ch}
+em,i{font-style:normal;font-weight:700}
 h1{font-size:2.1rem;line-height:1.2;margin:0 0 8px;font-weight:700}
 .meta{color:var(--leise);margin:0 0 32px;font-size:1rem}
-h2{font-size:1.45rem;line-height:1.3;margin:40px 0 16px;padding-bottom:6px;border-bottom:3px solid var(--akzent)}
-article{margin:0 0 28px}
+h2{font-size:1.45rem;line-height:1.3;margin:44px 0 16px;padding-bottom:6px;border-bottom:3px solid var(--akzent)}
+article{margin:0 0 30px}
 h3{font-size:1.15rem;line-height:1.4;margin:0 0 4px}
 a{color:var(--link);text-decoration:underline;text-underline-offset:3px}
 a:focus{outline:3px solid var(--akzent);outline-offset:2px}
 .quelle{color:var(--leise);font-size:.95rem;margin:0 0 8px}
-dl{margin:0}
-dt{font-weight:700;margin-top:6px}
-dd{margin:0 0 2px}
-.hintergrund{background:var(--kasten);border-left:5px solid var(--akzent);padding:10px 14px;margin:10px 0 0}
-.belege{color:var(--leise);font-size:.95rem;margin:8px 0 0}
+.punkt{margin:0 0 6px}
+.punkt strong{display:inline}
+.hintergrund{background:var(--kasten);border-radius:8px;padding:12px 16px;margin:12px -16px 0;max-width:none;font-size:.92rem;color:var(--leise)}
+.hintergrund strong{color:var(--ink)}
+.belege{color:var(--leise);font-size:.95rem}
 .belege a{white-space:nowrap;margin-right:6px}
+ul.trend{margin:0;padding-left:1.2em}
+ul.trend li{margin:0 0 10px}
+ul.trend .belege{white-space:nowrap;margin-left:4px}
+.fazit{margin:14px -16px 0;padding:12px 16px;background:var(--kasten);border-radius:8px;max-width:none}
 h2.massnahmen{margin-top:56px;border-bottom-style:double;border-bottom-width:5px}
 h3.ebene{margin:24px 0 8px}
 ul.liste{margin:0;padding-left:1.2em}
 ul.liste li{margin:0 0 12px}
 details{margin:4px 0 0}
 summary{cursor:pointer;color:var(--link);text-decoration:underline}
+.mehr{display:block;margin-top:6px;font-size:.95rem}
 footer{color:var(--leise);font-size:.95rem;margin-top:48px;padding-top:12px;border-top:1px solid var(--linie)}
 """
 
@@ -375,16 +417,18 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
         teile = [f'<article><h3><a href="{e(m["link"])}">{e(m["titel"])}</a></h3>'
                  f'<p class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}'
                  f'{" · " + e(themen) if themen else ""}'
-                 f'{" · <strong>Frist " + e(m["frist"]) + "</strong>" if m.get("frist") else ""}</p><dl>']
+                 f'{" · <strong>Frist " + e(m["frist"]) + "</strong>" if m.get("frist") else ""}</p>']
         if m.get("was"):
-            teile.append(f'<dt>Was</dt><dd>{e(m["was"])}</dd>')
+            teile.append(f'<p class="punkt"><strong>Was:</strong> {e(m["was"])}</p>')
         if m.get("warum"):
-            teile.append(f'<dt>Warum wichtig</dt><dd>{e(m["warum"])}</dd>')
+            teile.append(f'<p class="punkt"><strong>Warum wichtig:</strong> {e(m["warum"])}</p>')
         if m.get("bedeutung"):
-            teile.append(f'<dt>Für die Praxis</dt><dd>{e(m["bedeutung"])}</dd>')
-        teile.append("</dl>")
+            teile.append(f'<p class="punkt"><strong>Für die Praxis:</strong> {e(m["bedeutung"])}</p>')
         if erkl and m.get("hintergrund"):
-            teile.append(f'<p class="hintergrund"><strong>Hintergrund:</strong> {e(m["hintergrund"])}</p>')
+            mehr = weiterlesen_fuer(m)
+            links = (' <span class="mehr">Mehr dazu: ' + ", ".join(f'<a href="{e(w["url"])}">{e(w["titel"])}</a>' for w in mehr)
+                     + "</span>") if mehr else ""
+            teile.append(f'<p class="hintergrund"><strong>Hintergrund:</strong> {e(m["hintergrund"])}{links}</p>')
         return "".join(teile) + "</article>"
 
     def zeile(m):
@@ -392,7 +436,7 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
         return (f'<li><a href="{e(m["link"])}">{e(m["titel"])}</a>'
                 f'<br><span class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}{frist}</span></li>')
 
-    teile = [f'<h1>Wochen-Digest Forschungsförderung</h1>'
+    teile = [f'<h1>Wochenüberblick Forschungsförderung</h1>'
              f'<p class="meta">Kalenderwoche {kw} · Profil: {e(profil["name"])}</p>']
 
     if not auswahl:
@@ -406,13 +450,14 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
             if inhalte.get(ebene):
                 teile.append(f'<h2>{EBENEN_NAMEN.get(ebene, ebene)}</h2>')
                 teile += [block(m) for m in inhalte[ebene]]
-        if analyse.get("trend_der_woche"):
-            belege = trend_belege(meldungen_alle, analyse)
-            if belege:  # Quellenpflicht: ohne Belege kein Trend
-                links = " ".join(f'<a href="{e(m["link"])}" aria-label="Quelle {n}: {e(m["titel"])}">[{n}]</a>'
-                                 for n, m in belege)
-                teile.append(f'<h2>Trend der Woche</h2><p>{e(analyse["trend_der_woche"])}</p>'
-                             f'<p class="belege">Quellen: {links}</p>')
+        punkte, fazit = trend_daten(meldungen_alle, analyse)
+        if punkte:  # Quellenpflicht: nur belegte Punkte
+            li = "".join(
+                f'<li>{e(text)} <span class="belege">'
+                + " ".join(f'<a href="{e(m["link"])}" aria-label="Quelle {n}: {e(m["titel"])}">[{n}]</a>' for n, m in belege)
+                + "</span></li>" for text, belege in punkte)
+            teile.append(f'<h2>Trend der Woche</h2><ul class="trend">{li}</ul>'
+                         + (f'<p class="fazit"><strong>Fazit:</strong> {e(fazit)}</p>' if fazit else ""))
 
         # Teil 2: neue Fördermaßnahmen als kompakte Liste
         if any(massnahmen.values()):
@@ -434,14 +479,15 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
                  'Für Entscheidungen bitte immer die verlinkte Originalquelle prüfen.</footer>')
     return ('<!doctype html><html lang="de"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f'<title>Wochen-Digest KW {kw}</title><style>{STIL}</style></head>'
+            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">'
+            f'<title>Wochenüberblick KW {kw}</title><style>{STIL}</style></head>'
             '<body><main>' + "".join(teile) + "</main></body></html>")
 
 
 def baue_telegram(profil, auswahl, analyse, kw, meldungen_alle):
     """Kurzfassung für Telegram: erst Inhalte, dann Fördermaßnahmen als Liste."""
     top, inhalte, massnahmen = gliedere(auswahl, analyse, profil)
-    zeilen = [f"<b>Wochen-Digest Forschungsförderung – KW {kw}</b>"]
+    zeilen = [f"<b>Wochenüberblick Forschungsförderung – KW {kw}</b>"]
     if top:
         zeilen.append("\n<b>Die wichtigsten Entwicklungen</b>")
         zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "") for m in top]
@@ -450,16 +496,19 @@ def baue_telegram(profil, auswahl, analyse, kw, meldungen_alle):
             zeilen.append(f"\n<b>{EBENEN_NAMEN.get(ebene, ebene)}</b>")
             zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "")
                        for m in inhalte[ebene]]
-    belege = trend_belege(meldungen_alle, analyse)
-    if analyse.get("trend_der_woche") and belege:
-        links = " ".join(f'<a href="{e(m["link"])}">[{n}]</a>' for n, m in belege)
-        zeilen.append(f"\n<b>Trend der Woche</b>\n{e(analyse['trend_der_woche'])}\nQuellen: {links}")
+    punkte, fazit = trend_daten(meldungen_alle, analyse)
+    if punkte:
+        zeilen.append("\n<b>Trend der Woche</b>")
+        zeilen += ["• " + e(text) + " " + " ".join(f'<a href="{e(m["link"])}">[{n}]</a>' for n, m in belege)
+                   for text, belege in punkte]
+        if fazit:
+            zeilen.append(f"<b>Fazit:</b> {e(fazit)}")
     if any(massnahmen.values()):
         zeilen.append("\n<b>Neue Fördermaßnahmen</b>")
         for ebene in EBENEN_REIHENFOLGE:
             liste = massnahmen.get(ebene, [])
             if liste:
-                zeilen.append(f"<i>{EBENEN_NAMEN.get(ebene, ebene)}</i>")
+                zeilen.append(f"<b>{EBENEN_NAMEN.get(ebene, ebene)}</b>")
                 zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a> ({e(absender(m))}'
                            + (f", Frist {e(m['frist'])}" if m.get("frist") else "") + ")" for m in liste[:MAX_MASSNAHMEN]]
                 if len(liste) > MAX_MASSNAHMEN:
