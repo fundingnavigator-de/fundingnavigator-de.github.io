@@ -289,52 +289,86 @@ def trend_belege(meldungen, analyse):
     return belege
 
 
+# Barrierearme Gestaltung (orientiert an WCAG 2.2, Stufe AA):
+# - alle Textfarben mit Kontrast von mindestens 7:1 auf dem Hintergrund (AA verlangt 4,5:1)
+# - Bedeutung nie nur über Farbe: Links sind unterstrichen, Abschnitte haben Textüberschriften
+# - keine Rot-Grün-Unterscheidungen; Akzentfarbe Dunkelblau
+# - Grundschrift 18 px, Zeilenabstand 1,6, Zeilen höchstens ca. 70 Zeichen breit
+# - klare Überschriften-Hierarchie (h1 > h2 > h3) für Screenreader
+# - dunkler Modus, wenn das Gerät ihn verwendet
+STIL = """
+:root{--bg:#ffffff;--ink:#1a1a1a;--leise:#4a4a4a;--link:#0a4a8f;--linie:#8a8a8a;--kasten:#eef2f7;--akzent:#0a4a8f}
+@media (prefers-color-scheme: dark){:root{--bg:#121417;--ink:#f2f2f2;--leise:#c8c8c8;--link:#9cc8ff;--linie:#7a7a7a;--kasten:#1f252d;--akzent:#9cc8ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 Verdana,Arial,Helvetica,sans-serif}
+main{max-width:42rem;margin:0 auto;padding:32px 20px 48px}
+h1{font-size:2.1rem;line-height:1.2;margin:0 0 8px;font-weight:700}
+.meta{color:var(--leise);margin:0 0 32px;font-size:1rem}
+h2{font-size:1.45rem;line-height:1.3;margin:40px 0 16px;padding-bottom:6px;border-bottom:3px solid var(--akzent)}
+article{margin:0 0 28px}
+h3{font-size:1.15rem;line-height:1.4;margin:0 0 4px}
+a{color:var(--link);text-decoration:underline;text-underline-offset:3px}
+a:focus{outline:3px solid var(--akzent);outline-offset:2px}
+.quelle{color:var(--leise);font-size:.95rem;margin:0 0 8px}
+dl{margin:0}
+dt{font-weight:700;margin-top:6px}
+dd{margin:0 0 2px}
+.hintergrund{background:var(--kasten);border-left:5px solid var(--akzent);padding:10px 14px;margin:10px 0 0}
+.belege{color:var(--leise);font-size:.95rem;margin:8px 0 0}
+.belege a{white-space:nowrap;margin-right:6px}
+footer{color:var(--leise);font-size:.95rem;margin-top:48px;padding-top:12px;border-top:1px solid var(--linie)}
+"""
+
+
 def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
     nach_index = {m["index"]: m for m in auswahl}
     top = [nach_index[i] for i in analyse.get("top", []) if i in nach_index]
     erkl = profil.get("mit_erklaerungen", False)
 
     def block(m):
-        teile = [f'<p style="margin:0 0 4px"><a href="{e(m["link"])}" style="color:#1a4d8f;font-weight:bold">{e(m["titel"])}</a>'
-                 f'<br><span style="color:#777;font-size:12px">{e(m["quelle"])}{" · " + m["datum"] if m["datum"] else ""}'
-                 f' · {e(", ".join(themen_titel.get(t, t) for t in m.get("themen", [])))}</span></p>']
+        themen = ", ".join(themen_titel.get(t, t) for t in m.get("themen", []))
+        teile = [f'<article><h3><a href="{e(m["link"])}">{e(m["titel"])}</a></h3>'
+                 f'<p class="quelle">{e(m["quelle"])}{" · " + m["datum"] if m["datum"] else ""}'
+                 f'{" · " + e(themen) if themen else ""}</p><dl>']
         if m.get("was"):
-            teile.append(f'<p style="margin:2px 0"><b>Was:</b> {e(m["was"])}</p>')
+            teile.append(f'<dt>Was</dt><dd>{e(m["was"])}</dd>')
         if m.get("warum"):
-            teile.append(f'<p style="margin:2px 0"><b>Warum wichtig:</b> {e(m["warum"])}</p>')
+            teile.append(f'<dt>Warum wichtig</dt><dd>{e(m["warum"])}</dd>')
         if m.get("bedeutung"):
-            teile.append(f'<p style="margin:2px 0"><b>Für die Praxis:</b> {e(m["bedeutung"])}</p>')
+            teile.append(f'<dt>Für die Praxis</dt><dd>{e(m["bedeutung"])}</dd>')
+        teile.append("</dl>")
         if erkl and m.get("hintergrund"):
-            teile.append(f'<p style="margin:4px 0;padding:6px 8px;background:#f4f6f9;font-size:13px">'
-                         f'<b>Hintergrund:</b> {e(m["hintergrund"])}</p>')
-        return '<div style="margin:0 0 18px">' + "".join(teile) + "</div>"
+            teile.append(f'<p class="hintergrund"><strong>Hintergrund:</strong> {e(m["hintergrund"])}</p>')
+        return "".join(teile) + "</article>"
 
-    teile = [f'<h1 style="font-size:22px;margin:0 0 4px">Wochen-Digest Forschungsförderung</h1>'
-             f'<p style="color:#777;margin:0 0 20px">KW {kw} · Profil: {e(profil["name"])}</p>']
+    teile = [f'<h1>Wochen-Digest Forschungsförderung</h1>'
+             f'<p class="meta">Kalenderwoche {kw} · Profil: {e(profil["name"])}</p>']
 
     if not auswahl:
         teile.append("<p>Diese Woche gab es zu deinen Themen keine neuen Meldungen.</p>")
     else:
         if top:
-            teile.append('<h2 style="font-size:18px;border-bottom:2px solid #1a4d8f">Die wichtigsten Entwicklungen</h2>')
+            teile.append('<h2>Die wichtigsten Entwicklungen</h2>')
             teile += [block(m) for m in top]
         for ebene in EBENEN_REIHENFOLGE:
             rest = [m for m in auswahl if m["ebene"] == ebene and m not in top]
             if rest:
-                teile.append(f'<h2 style="font-size:18px;border-bottom:1px solid #ccc">{ebene}</h2>')
+                teile.append(f'<h2>{"Stiftungen" if ebene == "Stiftung" else ebene}</h2>')
                 teile += [block(m) for m in rest]
         if analyse.get("trend_der_woche"):
             belege = trend_belege(meldungen_alle, analyse)
             if belege:  # Quellenpflicht: ohne Belege kein Trend
-                links = " ".join(f'<a href="{e(m["link"])}" style="color:#1a4d8f">[{n}]</a>' for n, m in belege)
-                teile.append('<h2 style="font-size:18px;border-bottom:1px solid #ccc">Trend der Woche</h2>'
-                             f'<p>{e(analyse["trend_der_woche"])} <span style="font-size:12px">Quellen: {links}</span></p>')
+                links = " ".join(f'<a href="{e(m["link"])}" aria-label="Quelle {n}: {e(m["titel"])}">[{n}]</a>'
+                                 for n, m in belege)
+                teile.append(f'<h2>Trend der Woche</h2><p>{e(analyse["trend_der_woche"])}</p>'
+                             f'<p class="belege">Quellen: {links}</p>')
 
-    teile.append('<p style="color:#999;font-size:12px;margin-top:30px">Zusammenfassungen automatisch erstellt. '
-                 'Für Entscheidungen bitte immer die verlinkte Originalquelle prüfen.</p>')
-    return ('<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Wochen-Digest</title></head>'
-            '<body style="font-family:Arial,sans-serif;max-width:680px;margin:20px auto;padding:0 16px;'
-            'color:#222;line-height:1.45">' + "".join(teile) + "</body></html>")
+    teile.append('<footer>Zusammenfassungen automatisch erstellt. '
+                 'Für Entscheidungen bitte immer die verlinkte Originalquelle prüfen.</footer>')
+    return ('<!doctype html><html lang="de"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>Wochen-Digest KW {kw}</title><style>{STIL}</style></head>'
+            '<body><main>' + "".join(teile) + "</main></body></html>")
 
 
 def baue_telegram(profil, auswahl, analyse, kw, meldungen_alle):
