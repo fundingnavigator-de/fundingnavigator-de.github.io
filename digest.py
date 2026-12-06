@@ -92,6 +92,8 @@ def sammle_meldungen(quellen):
                 "ebene": quelle["ebene"],
                 "bundeslaender": quelle.get("bundeslaender", []),
                 "standard_thema": quelle.get("standard_thema", "strategie"),
+                "kurzname": quelle.get("kurzname", quelle["name"]),
+                "standard_art": quelle.get("standard_art", "inhalt"),
             })
             anzahl += 1
         print(f"  {quelle['name']}: {anzahl} neue Meldungen")
@@ -116,7 +118,7 @@ def einfache_analyse(meldungen):
         "top": [],
         "trend_der_woche": "",
         "meldungen": [
-            {"index": i, "themen": [m["standard_thema"]], "relevant": True}
+            {"index": i, "themen": [m["standard_thema"]], "relevant": True, "art": m["standard_art"]}
             for i, m in enumerate(meldungen)
         ],
     }
@@ -218,6 +220,9 @@ JSON-Form:
 {{"meldungen": [{{
   "index": <Nummer in eckigen Klammern>,
   "themen": ["id", ...],
+  "art": "foerdermassnahme" bei neuen Förderrichtlinien, Bekanntmachungen, Ausschreibungen, Calls, Programmen mit Antragsmöglichkeit; sonst "inhalt" (politische Entscheidungen, Strategien, Beschlüsse, Positionen, Berichte),
+  "foerdergeber": "wer fördert oder entscheidet, kurz, z. B. BMFTR, DFG, EU-Kommission, MWK BW",
+  "frist": "Einreichungsfrist als TT.MM.JJJJ, falls im Text genannt, sonst \"\"",
   "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Veranstaltungshinweisen),
   "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang?",
@@ -242,7 +247,7 @@ Meldungen:
         prompt = f"""{GRUNDREGELN}
 
 Hier sind die Meldungen der Woche als Kurzfassung. JSON-Form:
-{{"top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen],
+{{"top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen; Ausschreibungen und Förderrichtlinien nur, wenn es sich um den Start eines großen, strategisch bedeutsamen neuen Programms handelt],
   "trend_der_woche": "2-4 kurze Sätze: Welche Entwicklung zieht sich durch die Woche? Nur Aussagen, die die Meldungen belegen.",
   "trend_quellen": [Indizes der Meldungen, auf die sich der Trend stützt]}}
 
@@ -316,20 +321,61 @@ dd{margin:0 0 2px}
 .hintergrund{background:var(--kasten);border-left:5px solid var(--akzent);padding:10px 14px;margin:10px 0 0}
 .belege{color:var(--leise);font-size:.95rem;margin:8px 0 0}
 .belege a{white-space:nowrap;margin-right:6px}
+h2.massnahmen{margin-top:56px;border-bottom-style:double;border-bottom-width:5px}
+h3.ebene{margin:24px 0 8px}
+ul.liste{margin:0;padding-left:1.2em}
+ul.liste li{margin:0 0 12px}
+details{margin:4px 0 0}
+summary{cursor:pointer;color:var(--link);text-decoration:underline}
 footer{color:var(--leise);font-size:.95rem;margin-top:48px;padding-top:12px;border-top:1px solid var(--linie)}
 """
 
 
-def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
+MAX_MASSNAHMEN = 6  # Fördermaßnahmen pro Ebene, die direkt sichtbar sind
+EBENEN_NAMEN = {"EU": "EU", "Bund": "Bund", "Land": "Land", "Stiftung": "Stiftungen"}
+
+
+def ist_massnahme(m):
+    return (m.get("art") or m.get("standard_art")) == "foerdermassnahme"
+
+
+def absender(m):
+    """Wer fördert oder entscheidet: lieber der Fördergeber als der Name des Feeds."""
+    return (m.get("foerdergeber") or "").strip() or m.get("kurzname") or m["quelle"]
+
+
+def sortiere_massnahmen(liste, profil):
+    gewuenscht = set(profil["themen"])
+    return sorted(liste, key=lambda m: (-len(gewuenscht.intersection(m.get("themen", []))),
+                                        0 if m.get("frist") else 1, -m.get("zeitpunkt", 0)))
+
+
+def gliedere(auswahl, analyse, profil):
+    """Teilt die Auswahl in: wichtigste Entwicklungen, inhaltliche Meldungen, Fördermaßnahmen."""
     nach_index = {m["index"]: m for m in auswahl}
     top = [nach_index[i] for i in analyse.get("top", []) if i in nach_index]
+    top_ids = {m["index"] for m in top}
+    inhalte, massnahmen = {}, {}
+    for m in auswahl:
+        if m["index"] in top_ids:
+            continue
+        ziel = massnahmen if ist_massnahme(m) else inhalte
+        ziel.setdefault(m["ebene"], []).append(m)
+    for ebene in massnahmen:
+        massnahmen[ebene] = sortiere_massnahmen(massnahmen[ebene], profil)
+    return top, inhalte, massnahmen
+
+
+def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
     erkl = profil.get("mit_erklaerungen", False)
+    top, inhalte, massnahmen = gliedere(auswahl, analyse, profil)
 
     def block(m):
         themen = ", ".join(themen_titel.get(t, t) for t in m.get("themen", []))
         teile = [f'<article><h3><a href="{e(m["link"])}">{e(m["titel"])}</a></h3>'
-                 f'<p class="quelle">{e(m["quelle"])}{" · " + m["datum"] if m["datum"] else ""}'
-                 f'{" · " + e(themen) if themen else ""}</p><dl>']
+                 f'<p class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}'
+                 f'{" · " + e(themen) if themen else ""}'
+                 f'{" · <strong>Frist " + e(m["frist"]) + "</strong>" if m.get("frist") else ""}</p><dl>']
         if m.get("was"):
             teile.append(f'<dt>Was</dt><dd>{e(m["was"])}</dd>')
         if m.get("warum"):
@@ -341,20 +387,25 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
             teile.append(f'<p class="hintergrund"><strong>Hintergrund:</strong> {e(m["hintergrund"])}</p>')
         return "".join(teile) + "</article>"
 
+    def zeile(m):
+        frist = f' · <strong>Frist {e(m["frist"])}</strong>' if m.get("frist") else ""
+        return (f'<li><a href="{e(m["link"])}">{e(m["titel"])}</a>'
+                f'<br><span class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}{frist}</span></li>')
+
     teile = [f'<h1>Wochen-Digest Forschungsförderung</h1>'
              f'<p class="meta">Kalenderwoche {kw} · Profil: {e(profil["name"])}</p>']
 
     if not auswahl:
         teile.append("<p>Diese Woche gab es zu deinen Themen keine neuen Meldungen.</p>")
     else:
+        # Teil 1: strategisches Bild
         if top:
             teile.append('<h2>Die wichtigsten Entwicklungen</h2>')
             teile += [block(m) for m in top]
         for ebene in EBENEN_REIHENFOLGE:
-            rest = [m for m in auswahl if m["ebene"] == ebene and m not in top]
-            if rest:
-                teile.append(f'<h2>{"Stiftungen" if ebene == "Stiftung" else ebene}</h2>')
-                teile += [block(m) for m in rest]
+            if inhalte.get(ebene):
+                teile.append(f'<h2>{EBENEN_NAMEN.get(ebene, ebene)}</h2>')
+                teile += [block(m) for m in inhalte[ebene]]
         if analyse.get("trend_der_woche"):
             belege = trend_belege(meldungen_alle, analyse)
             if belege:  # Quellenpflicht: ohne Belege kein Trend
@@ -362,6 +413,22 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
                                  for n, m in belege)
                 teile.append(f'<h2>Trend der Woche</h2><p>{e(analyse["trend_der_woche"])}</p>'
                              f'<p class="belege">Quellen: {links}</p>')
+
+        # Teil 2: neue Fördermaßnahmen als kompakte Liste
+        if any(massnahmen.values()):
+            teile.append('<h2 class="massnahmen">Neue Fördermaßnahmen</h2>'
+                         '<p class="meta">Neue Richtlinien, Bekanntmachungen und Ausschreibungen dieser Woche, '
+                         'passend zu deinem Profil. Die wichtigsten zuerst.</p>')
+            for ebene in EBENEN_REIHENFOLGE:
+                liste = massnahmen.get(ebene, [])
+                if not liste:
+                    continue
+                teile.append(f'<h3 class="ebene">{EBENEN_NAMEN.get(ebene, ebene)} ({len(liste)})</h3>'
+                             '<ul class="liste">' + "".join(zeile(m) for m in liste[:MAX_MASSNAHMEN]) + "</ul>")
+                rest = liste[MAX_MASSNAHMEN:]
+                if rest:
+                    teile.append(f'<details><summary>Weitere {len(rest)} anzeigen</summary>'
+                                 '<ul class="liste">' + "".join(zeile(m) for m in rest) + "</ul></details>")
 
     teile.append('<footer>Zusammenfassungen automatisch erstellt. '
                  'Für Entscheidungen bitte immer die verlinkte Originalquelle prüfen.</footer>')
@@ -372,19 +439,31 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
 
 
 def baue_telegram(profil, auswahl, analyse, kw, meldungen_alle):
-    """Kurzfassung für Telegram: Titel, Link und ein Satz pro Meldung."""
+    """Kurzfassung für Telegram: erst Inhalte, dann Fördermaßnahmen als Liste."""
+    top, inhalte, massnahmen = gliedere(auswahl, analyse, profil)
     zeilen = [f"<b>Wochen-Digest Forschungsförderung – KW {kw}</b>"]
+    if top:
+        zeilen.append("\n<b>Die wichtigsten Entwicklungen</b>")
+        zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "") for m in top]
     for ebene in EBENEN_REIHENFOLGE:
-        teil = [m for m in auswahl if m["ebene"] == ebene]
-        if teil:
-            zeilen.append(f"\n<b>{ebene}</b>")
-            for m in teil:
-                satz = f"\n{e(m['was'])}" if m.get("was") else ""
-                zeilen.append(f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>{satz}')
+        if inhalte.get(ebene):
+            zeilen.append(f"\n<b>{EBENEN_NAMEN.get(ebene, ebene)}</b>")
+            zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "")
+                       for m in inhalte[ebene]]
     belege = trend_belege(meldungen_alle, analyse)
     if analyse.get("trend_der_woche") and belege:
         links = " ".join(f'<a href="{e(m["link"])}">[{n}]</a>' for n, m in belege)
         zeilen.append(f"\n<b>Trend der Woche</b>\n{e(analyse['trend_der_woche'])}\nQuellen: {links}")
+    if any(massnahmen.values()):
+        zeilen.append("\n<b>Neue Fördermaßnahmen</b>")
+        for ebene in EBENEN_REIHENFOLGE:
+            liste = massnahmen.get(ebene, [])
+            if liste:
+                zeilen.append(f"<i>{EBENEN_NAMEN.get(ebene, ebene)}</i>")
+                zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a> ({e(absender(m))}'
+                           + (f", Frist {e(m['frist'])}" if m.get("frist") else "") + ")" for m in liste[:MAX_MASSNAHMEN]]
+                if len(liste) > MAX_MASSNAHMEN:
+                    zeilen.append(f"… und {len(liste) - MAX_MASSNAHMEN} weitere")
     if len(zeilen) == 1:
         zeilen.append("Diese Woche keine neuen Meldungen zu deinen Themen.")
     return zeilen
