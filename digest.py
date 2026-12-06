@@ -35,6 +35,7 @@ from pathlib import Path
 
 import feedparser
 import requests
+import re
 
 BASIS = Path(__file__).resolve().parent
 CONFIG = BASIS / "config"
@@ -99,7 +100,32 @@ def sammle_meldungen(quellen):
         print(f"  {quelle['name']}: {anzahl} neue Meldungen")
 
     meldungen.sort(key=lambda m: m["zeitpunkt"], reverse=True)
-    return meldungen[:MAX_MELDUNGEN]
+    return entferne_dubletten(meldungen)[:MAX_MELDUNGEN]
+
+
+def entferne_dubletten(meldungen):
+    """Dieselbe Nachricht aus zwei Feeds (z. B. DFG-Pressemitteilung und DFG-Informationen) nur einmal.
+    Erkannt über stark überlappende Titelwörter beim selben Absender."""
+    def woerter(t):
+        return {w for w in re.findall(r"\w{6,}", t.lower())}
+    behalten = []
+    for m in meldungen:
+        w = woerter(m["titel"])
+        doppelt = False
+        for b in behalten:
+            if b.get("kurzname") != m.get("kurzname"):
+                continue
+            wb = woerter(b["titel"])
+            gemeinsam = len(w & wb)
+            nah = abs(m.get("zeitpunkt", 0) - b.get("zeitpunkt", 0)) <= 3 * 86400
+            if nah and gemeinsam >= 2 and gemeinsam / min(len(w), len(wb)) >= 0.5:
+                if len(m["text"]) > len(b["text"]):  # die ausführlichere Fassung behalten
+                    b.update(m)
+                doppelt = True
+                break
+        if not doppelt:
+            behalten.append(m)
+    return behalten
 
 
 def bereinige(text):
@@ -188,13 +214,17 @@ GRUNDREGELN = """Du unterstützt Forschungsreferentinnen und -referenten an deut
 Sie stecken oft tief im operativen Alltag. Der Wochenüberblick soll ihnen das strategische
 Gesamtbild vermitteln: Was passiert in der Forschungs- und Förderpolitik, und warum ist das wichtig?
 Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache. Fachbegriffe und Abkürzungen
-beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg.
+beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg. Behaupte keine Folgen, die die Quelle
+nicht nennt (z. B. "zusätzliche Fördermittel", "Universitäten können mitwirken"). Wenn die Folgen noch
+offen sind, schreibe das so: "Auswirkungen noch offen; beobachten, ob ...".
 Stil für "was", "warum" und "bedeutung": Telegrammstil. Stichpunktartig, ohne Füllwörter,
 ohne Artikel wo verzichtbar, Fakten zuerst, höchstens etwa 20 Wörter pro Feld.
 Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Universitäten und Hochschulen in BW; Frist 15.03.2027."
 "hintergrund" dagegen in kurzen, vollständigen Sätzen, damit Neulinge folgen können.
-Begriffe: Orientiere dich an der Terminologie der DFG. Schreibe "Universitäten und Hochschulen" statt nur
-"Hochschulen"; "Forschungseinrichtungen", wenn auch außeruniversitäre Einrichtungen (z. B. Helmholtz,
+Begriffe: Orientiere dich an der Terminologie der DFG. Schreibe immer "Universitäten und Hochschulen",
+nie nur "Universitäten" oder nur "Hochschulen" (Ausnahme: die Quelle meint ausdrücklich nur eine Gruppe).
+Nie "Uni" oder "Uni-...". Keine englischen Mischwörter wie "Gene-Tech", sondern deutsche Fachbegriffe.
+"Forschungseinrichtungen", wenn auch außeruniversitäre Einrichtungen (z. B. Helmholtz,
 Fraunhofer, Max Planck, Leibniz) gemeint sind. Programmnamen genau so, wie der Fördergeber sie verwendet
 (z. B. Sachbeihilfe, Sonderforschungsbereich, Graduiertenkolleg, Emmy Noether-Programm).
 Antworte ausschließlich mit gültigem JSON."""
@@ -228,7 +258,8 @@ JSON-Form:
   "art": "foerdermassnahme" bei neuen Förderrichtlinien, Bekanntmachungen, Ausschreibungen, Calls, Programmen mit Antragsmöglichkeit; sonst "inhalt" (politische Entscheidungen, Strategien, Beschlüsse, Positionen, Berichte),
   "foerdergeber": "wer fördert oder entscheidet, kurz, z. B. BMFTR, DFG, EU-Kommission, MWK BW",
   "frist": "Einreichungsfrist als TT.MM.JJJJ, falls im Text genannt, sonst \"\"",
-  "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Veranstaltungshinweisen),
+  "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Messen, Konferenzberichten, Veranstaltungshinweisen und Meldungen ohne erkennbaren Bezug zur Forschungsförderung in Deutschland),
+  "titel_de": "Titel auf Deutsch, sachlich, höchstens 15 Wörter; bei deutschem Titel diesen kürzen oder übernehmen",
   "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang?",
   "bedeutung": "Telegrammstil: Was heißt das für die Forschungsförderung an Universitäten und Hochschulen?",
@@ -311,8 +342,7 @@ WEITERLESEN_STANDARD = [
         "stichworte": [
             "European Research Area",
             "Europäischer Forschungsraum",
-            "Europäischen Forschungsraum",
-            "(ERA)"
+            "Europäischen Forschungsraum"
         ]
     },
     {
@@ -320,7 +350,6 @@ WEITERLESEN_STANDARD = [
         "titel": "DFG: Übersicht aller Förderprogramme",
         "url": "https://dfg.de/en/research_funding/programmes",
         "stichworte": [
-            "DFG",
             "Sachbeihilfe",
             "Sonderforschungsbereich",
             "Graduiertenkolleg",
@@ -366,11 +395,7 @@ WEITERLESEN_STANDARD = [
         "id": "eu-programme",
         "titel": "EU-Kommission: Förderprogramme und offene Ausschreibungen",
         "url": "https://research-and-innovation.ec.europa.eu/funding/funding-opportunities/funding-programmes-and-open-calls_en",
-        "stichworte": [
-            "Call",
-            "Ausschreibung",
-            "EU-Förderung"
-        ]
+        "stichworte": []
     },
     {
         "id": "wisszeitvg",
@@ -396,13 +421,7 @@ WEITERLESEN_STANDARD = [
         "id": "foerderinfo",
         "titel": "Förderberatung des Bundes: Förderprogramme und Beratung",
         "url": "https://www.foerderinfo.bund.de",
-        "stichworte": [
-            "Bundesförderung",
-            "Förderrichtlinie",
-            "Bekanntmachung",
-            "BMFTR",
-            "Projektträger"
-        ]
+        "stichworte": []
     },
     {
         "id": "gwk",
@@ -410,7 +429,6 @@ WEITERLESEN_STANDARD = [
         "url": "http://www.gwk-bonn.de",
         "stichworte": [
             "GWK",
-            "Pakt",
             "Bund-Länder",
             "Zukunftsvertrag"
         ]
@@ -421,7 +439,6 @@ WEITERLESEN_STANDARD = [
         "url": "https://www.kowi.de",
         "stichworte": [
             "KoWi",
-            "EU-Förderung",
             "Horizon Europe"
         ]
     }
@@ -441,7 +458,9 @@ WEITERLESEN = lade_weiterlesen()
 def weiterlesen_fuer(m):
     """Geprüfte Seiten zum Vertiefen: erst die Wahl der KI, sonst Treffer über Stichworte."""
     nach_id = {w["id"]: w for w in WEITERLESEN}
-    gewaehlt = [nach_id[i] for i in m.get("weiterlesen", []) or [] if i in nach_id]
+    if "weiterlesen" in m:  # nach KI-Einordnung und Prüfung gilt nur noch diese Auswahl
+        return [nach_id[i] for i in m["weiterlesen"] or [] if i in nach_id][:2]
+    gewaehlt = []
     if not gewaehlt:
         text = " ".join([m.get("titel", ""), m.get("text", ""), m.get("hintergrund", "")]).lower()
         gewaehlt = [w for w in WEITERLESEN if any(st.lower() in text for st in w.get("stichworte", []))]
@@ -555,7 +574,8 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
 
     def block(m):
         themen = ", ".join(themen_titel.get(t, t) for t in m.get("themen", []))
-        teile = [f'<article><h3><a href="{e(m["link"])}">{e(m["titel"])}</a></h3>'
+        titel = m.get("titel_de") or m["titel"]
+        teile = [f'<article><h3><a href="{e(m["link"])}" title="{e(m["titel"])}">{e(titel)}</a></h3>'
                  f'<p class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}'
                  f'{" · " + e(themen) if themen else ""}'
                  f'{" · <strong>Frist " + e(m["frist"]) + "</strong>" if m.get("frist") else ""}</p>']
@@ -631,11 +651,11 @@ def baue_telegram(profil, auswahl, analyse, kw, meldungen_alle):
     zeilen = [f"<b>Wochenüberblick Forschungsförderung – KW {kw}</b>"]
     if top:
         zeilen.append("\n<b>Die wichtigsten Entwicklungen</b>")
-        zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "") for m in top]
+        zeilen += [f'• <a href="{e(m["link"])}">{e(m.get("titel_de") or m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "") for m in top]
     for ebene in EBENEN_REIHENFOLGE:
         if inhalte.get(ebene):
             zeilen.append(f"\n<b>{EBENEN_NAMEN.get(ebene, ebene)}</b>")
-            zeilen += [f'• <a href="{e(m["link"])}">{e(m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "")
+            zeilen += [f'• <a href="{e(m["link"])}">{e(m.get("titel_de") or m["titel"])}</a>' + (f"\n{e(m['was'])}" if m.get("was") else "")
                        for m in inhalte[ebene]]
     punkte, fazit = trend_daten(meldungen_alle, analyse)
     if punkte:
@@ -681,7 +701,21 @@ def sende_telegram(token, chat_id, zeilen):
 # Hauptprogramm
 # ---------------------------------------------------------------------------
 
+def kandidaten_weiterlesen(meldungen, analyse):
+    """Wo die KI keinen Link gewählt hat, Kandidaten über Stichworte vorschlagen.
+    Ob sie passen, entscheidet danach der Prüfdurchgang."""
+    for a in analyse.get("meldungen", []):
+        i = a.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(meldungen):
+            continue
+        if not a.get("weiterlesen"):
+            probe = {**meldungen[i], **{k: v for k, v in a.items() if k != "weiterlesen"}}
+            a["weiterlesen"] = [w["id"] for w in weiterlesen_fuer(probe)]
+
+
 def main():
+    import pruefung
+
     quellen = lade_json("quellen.json")["quellen"]
     themen = lade_json("themen.json")["themen"]
     profile = lade_json("profile.json")["profile"]
@@ -694,10 +728,11 @@ def main():
 
     print("2. Einordnen")
     einstellungen = llm_einstellungen()
-    analyse = None
+    analyse, mit_ki = None, False
     if einstellungen and meldungen:
         try:
             analyse = ki_analyse(meldungen, themen, einstellungen)
+            mit_ki = True
             print(f"   mit KI eingeordnet ({einstellungen[1]})")
         except Exception as fehler:
             print(f"   ! KI nicht erreichbar ({fehler}), nutze einfache Einordnung")
@@ -706,29 +741,32 @@ def main():
         if not einstellungen:
             print("   ohne KI (kein API-Schlüssel hinterlegt)")
 
+    print("3. Qualitätsprüfung")
+    bericht = []
+    if mit_ki:
+        kandidaten_weiterlesen(meldungen, analyse)
+        bericht += pruefung.regel_korrekturen(meldungen, analyse)
+        time.sleep(PAUSE)
+        bericht += pruefung.ki_pruefung(meldungen, analyse, einstellungen, frage_llm, WEITERLESEN, pause=PAUSE)
+        bericht += pruefung.regel_korrekturen(meldungen, analyse)  # auch die Korrekturen der Prüfung nachprüfen
+    print(f"   {len(bericht)} Einträge im Prüfbericht")
+
     AUSGABE.mkdir(exist_ok=True)
     with open(AUSGABE / "analyse.json", "w", encoding="utf-8") as f:
         json.dump({"meldungen": meldungen, "analyse": analyse}, f, ensure_ascii=False, indent=2)
+    pruefung.schreibe_bericht(AUSGABE / "pruefbericht.html", meldungen, bericht, kw)
 
-    print("3. Digests erstellen")
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    fehler_gesamt = 0
+    print("4. Entwürfe erstellen (Versand erst nach Freigabe)")
     for profil in profile:
         auswahl = auswahl_fuer_profil(meldungen, analyse, profil)
-        dateiname = "digest_" + "".join(c if c.isalnum() else "_" for c in profil["name"]) + ".html"
-        (AUSGABE / dateiname).write_text(baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen), encoding="utf-8")
-        status = f"{len(auswahl)} Meldungen → ausgabe/{dateiname}"
-        chat_id = str(profil.get("telegram_chat_id", "")).strip()
-        if token and chat_id:
-            try:
-                sende_telegram(token, chat_id, baue_telegram(profil, auswahl, analyse, kw, meldungen))
-                status += ", per Telegram verschickt"
-            except Exception as fehler:
-                status += f", ! Telegram-Fehler: {fehler}"
-                fehler_gesamt += 1
-        print(f"   {profil['name']}: {status}")
-
-    return 1 if fehler_gesamt else 0
+        kurz = "".join(c if c.isalnum() else "_" for c in profil["name"])
+        (AUSGABE / f"wochenueberblick_{kurz}.html").write_text(
+            baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen), encoding="utf-8")
+        with open(AUSGABE / f"telegram_{kurz}.json", "w", encoding="utf-8") as f:
+            json.dump({"chat_id": str(profil.get("telegram_chat_id", "")).strip(),
+                       "zeilen": baue_telegram(profil, auswahl, analyse, kw, meldungen)}, f, ensure_ascii=False)
+        print(f"   {profil['name']}: {len(auswahl)} Meldungen")
+    return 0
 
 
 if __name__ == "__main__":
