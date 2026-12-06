@@ -3,20 +3,23 @@ Wochen-Digest Forschungsförderung – Prototyp
 
 Ablauf:
   1. RSS-Feeds aus config/quellen.json einlesen (nur Meldungen der letzten 7 Tage)
-  2. Einmal pro Woche alle Meldungen mit einem Sprachmodell (Google Gemini,
-     kostenloses Kontingent) einordnen: Themen, "Was / Warum wichtig / Was heißt
+  2. Einmal pro Woche alle Meldungen mit einem Sprachmodell (Standard: Groq,
+     umschaltbar auf Gemini oder OpenRouter, jeweils Gratiskontingent) einordnen: Themen, "Was / Warum wichtig / Was heißt
      das für mich", Hintergrund für neue Kolleginnen und Kollegen, Trend der Woche
   3. Für jedes Profil aus config/profile.json einen eigenen Digest zusammensetzen
      (nach Themen und Bundesland gefiltert)
   4. Digest als HTML-Datei in den Ordner "ausgabe" schreiben und, falls
      eingerichtet, per Telegram verschicken
 
-Ohne GEMINI_API_KEY läuft das Skript trotzdem: Es listet die Meldungen dann ohne
+Ohne API-Schlüssel läuft das Skript trotzdem: Es listet die Meldungen dann ohne
 KI-Zusammenfassung auf. So lässt sich alles kostenlos und risikolos testen.
 
 Umgebungsvariablen (bei GitHub unter Settings > Secrets eintragen):
-  GEMINI_API_KEY      Schlüssel für die Gemini-API (optional)
-  GEMINI_MODEL        Modellname, Standard: gemini-2.5-flash
+  LLM_ANBIETER        groq (Standard), gemini oder openrouter
+  GROQ_API_KEY        Schlüssel für Groq        (bei LLM_ANBIETER=groq)
+  GEMINI_API_KEY      Schlüssel für Gemini      (bei LLM_ANBIETER=gemini)
+  OPENROUTER_API_KEY  Schlüssel für OpenRouter  (bei LLM_ANBIETER=openrouter)
+  LLM_MODELL          anderes Modell als der Standard des Anbieters (optional)
   TELEGRAM_BOT_TOKEN  Token des Telegram-Bots (optional)
   TAGE                Zeitraum in Tagen, Standard: 7
 """
@@ -38,7 +41,7 @@ CONFIG = BASIS / "config"
 AUSGABE = BASIS / "ausgabe"
 
 TAGE = int(os.environ.get("TAGE", "7"))
-MAX_MELDUNGEN = 80  # Obergrenze, damit die Anfrage im Gratiskontingent bleibt
+MAX_MELDUNGEN = 80  # Obergrenze, damit die Woche im Gratiskontingent bleibt
 EBENEN_REIHENFOLGE = ["EU", "Bund", "Land", "Stiftung"]
 
 
@@ -119,61 +122,130 @@ def einfache_analyse(meldungen):
     }
 
 
-def ki_analyse(meldungen, themen, api_key):
-    themenliste = "\n".join(f"- {t['id']}: {t['titel']} ({t['beschreibung']})" for t in themen)
-    eintraege = "\n\n".join(
-        f"[{i}] Quelle: {m['quelle']} | Ebene: {m['ebene']}"
-        f"{' | Gilt für: ' + ', '.join(m['bundeslaender']) if m['bundeslaender'] else ''}\n"
-        f"Titel: {m['titel']}\nText: {m['text']}"
-        for i, m in enumerate(meldungen)
-    )
+# Welches Sprachmodell? Alle Anbieter unten sprechen dieselbe Schnittstelle
+# ("OpenAI-kompatibel"). Ein Wechsel braucht nur LLM_ANBIETER und den passenden Schlüssel.
+ANBIETER = {
+    "groq": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "modell": "openai/gpt-oss-120b",
+        "schluessel": "GROQ_API_KEY",
+    },
+    "gemini": {
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "modell": "gemini-2.5-flash",
+        "schluessel": "GEMINI_API_KEY",
+    },
+    "openrouter": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "modell": "openai/gpt-oss-120b:free",
+        "schluessel": "OPENROUTER_API_KEY",
+    },
+}
+PORTION = int(os.environ.get("LLM_PORTION", "8"))      # Meldungen pro Anfrage
+PAUSE = int(os.environ.get("LLM_PAUSE", "25"))         # Sekunden zwischen Anfragen (Gratisgrenzen)
 
-    prompt = f"""Du unterstützt Forschungsreferentinnen und -referenten an deutschen Hochschulen.
+
+def llm_einstellungen():
+    """Liefert (url, modell, schluessel) oder None, wenn kein Schlüssel hinterlegt ist."""
+    name = os.environ.get("LLM_ANBIETER", "groq").strip().lower()
+    a = ANBIETER.get(name)
+    if not a:
+        print(f"   ! Unbekannter Anbieter '{name}', erlaubt: {', '.join(ANBIETER)}")
+        return None
+    schluessel = os.environ.get(a["schluessel"], "").strip()
+    if not schluessel:
+        return None
+    modell = os.environ.get("LLM_MODELL", "").strip() or a["modell"]
+    return a["url"], modell, schluessel
+
+
+def frage_llm(einstellungen, prompt):
+    url, modell, schluessel = einstellungen
+    for versuch in range(3):
+        antwort = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {schluessel}", "Content-Type": "application/json"},
+            json={
+                "model": modell,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.2,
+                "response_format": {"type": "json_object"},
+            },
+            timeout=300,
+        )
+        if antwort.status_code == 429:  # Gratisgrenze erreicht: kurz warten, neu versuchen
+            time.sleep(60)
+            continue
+        antwort.raise_for_status()
+        text = antwort.json()["choices"][0]["message"]["content"]
+        return json.loads(text[text.index("{"): text.rindex("}") + 1])
+    raise RuntimeError("Gratisgrenze des Anbieters mehrfach erreicht")
+
+
+GRUNDREGELN = """Du unterstützt Forschungsreferentinnen und -referenten an deutschen Hochschulen.
 Sie stecken oft tief im operativen Alltag. Der Wochen-Digest soll ihnen das strategische
 Gesamtbild vermitteln: Was passiert in der Forschungs- und Förderpolitik, und warum ist das wichtig?
+Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache. Fachbegriffe und Abkürzungen
+beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg.
+Antworte ausschließlich mit gültigem JSON."""
 
-Ordne jede Meldung unten ein. Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache.
-Fachbegriffe und Abkürzungen beim ersten Auftreten kurz erklären. Erfinde nichts:
-Wenn der Text etwas nicht hergibt, lass es weg.
 
-Themen (nur diese ids verwenden):
+def ki_analyse(meldungen, themen, einstellungen):
+    themenliste = "\n".join(f"- {t['id']}: {t['titel']} ({t['beschreibung']})" for t in themen)
+    ergebnisse = []
+
+    # Schritt A: Meldungen portionsweise einordnen (passt in die Gratisgrenzen)
+    for start in range(0, len(meldungen), PORTION):
+        if start:
+            time.sleep(PAUSE)
+        teil = list(enumerate(meldungen))[start:start + PORTION]
+        eintraege = "\n\n".join(
+            f"[{i}] Quelle: {m['quelle']} | Ebene: {m['ebene']}"
+            f"{' | Gilt für: ' + ', '.join(m['bundeslaender']) if m['bundeslaender'] else ''}\n"
+            f"Titel: {m['titel']}\nText: {m['text']}"
+            for i, m in teil
+        )
+        prompt = f"""{GRUNDREGELN}
+
+Ordne jede Meldung unten ein. Themen (nur diese ids verwenden):
 {themenliste}
 
-Antworte ausschließlich mit JSON in genau dieser Form:
-{{
-  "top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen],
-  "trend_der_woche": "2-4 kurze Sätze in einfacher Sprache: Welche Entwicklung zieht sich durch die Woche, welcher Zusammenhang? Nur Aussagen, die die Meldungen belegen.",
-  "trend_quellen": [Indizes der Meldungen, auf die sich der Trend stützt],
-  "meldungen": [
-    {{
-      "index": 0,
-      "themen": ["id", ...],
-      "relevant": true/false (false bei reinen Personalien, Preisverleihungen ohne Förderbezug, Veranstaltungshinweisen),
-      "was": "1-2 Sätze: Was ist passiert?",
-      "warum": "1-2 Sätze: Warum ist das wichtig, welcher größere Zusammenhang?",
-      "bedeutung": "1 Satz: Was heißt das für die Arbeit in der Forschungsförderung an Hochschulen?",
-      "hintergrund": "2-3 Sätze Hintergrundwissen für neue Kolleginnen und Kollegen (Begriffe, Akteure, Vorgeschichte)"
-    }}
-  ]
-}}
+JSON-Form:
+{{"meldungen": [{{
+  "index": <Nummer in eckigen Klammern>,
+  "themen": ["id", ...],
+  "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Veranstaltungshinweisen),
+  "was": "1-2 Sätze: Was ist passiert?",
+  "warum": "1-2 Sätze: Warum ist das wichtig, welcher größere Zusammenhang?",
+  "bedeutung": "1 Satz: Was heißt das für die Arbeit in der Forschungsförderung an Hochschulen?",
+  "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen"
+}}]}}
 
 Meldungen:
-{eintraege}
-"""
-    modell = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{modell}:generateContent"
-    antwort = requests.post(
-        url,
-        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-        },
-        timeout=300,
+{eintraege}"""
+        ergebnisse += frage_llm(einstellungen, prompt).get("meldungen", [])
+        print(f"   Meldungen {start + 1}-{start + len(teil)} eingeordnet")
+
+    # Schritt B: Wichtigste Meldungen und Trend der Woche aus den Kurzfassungen
+    kurz = "\n".join(
+        f"[{e['index']}] {meldungen[e['index']]['titel']}: {e.get('was', '')}"
+        for e in ergebnisse
+        if isinstance(e.get("index"), int) and 0 <= e["index"] < len(meldungen) and e.get("relevant", True)
     )
-    antwort.raise_for_status()
-    text = antwort.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text)
+    gesamt = {"top": [], "trend_der_woche": "", "trend_quellen": []}
+    if kurz:
+        time.sleep(PAUSE)
+        prompt = f"""{GRUNDREGELN}
+
+Hier sind die Meldungen der Woche als Kurzfassung. JSON-Form:
+{{"top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen],
+  "trend_der_woche": "2-4 kurze Sätze: Welche Entwicklung zieht sich durch die Woche? Nur Aussagen, die die Meldungen belegen.",
+  "trend_quellen": [Indizes der Meldungen, auf die sich der Trend stützt]}}
+
+{kurz}"""
+        gesamt.update(frage_llm(einstellungen, prompt))
+
+    return {**gesamt, "meldungen": ergebnisse}
 
 
 # ---------------------------------------------------------------------------
@@ -314,18 +386,18 @@ def main():
     print(f"   {len(meldungen)} Meldungen insgesamt")
 
     print("2. Einordnen")
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    einstellungen = llm_einstellungen()
     analyse = None
-    if api_key and meldungen:
+    if einstellungen and meldungen:
         try:
-            analyse = ki_analyse(meldungen, themen, api_key)
-            print("   mit KI eingeordnet")
+            analyse = ki_analyse(meldungen, themen, einstellungen)
+            print(f"   mit KI eingeordnet ({einstellungen[1]})")
         except Exception as fehler:
             print(f"   ! KI nicht erreichbar ({fehler}), nutze einfache Einordnung")
     if analyse is None:
         analyse = einfache_analyse(meldungen)
-        if not api_key:
-            print("   ohne KI (kein GEMINI_API_KEY gesetzt)")
+        if not einstellungen:
+            print("   ohne KI (kein API-Schlüssel hinterlegt)")
 
     AUSGABE.mkdir(exist_ok=True)
     with open(AUSGABE / "analyse.json", "w", encoding="utf-8") as f:
