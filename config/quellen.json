@@ -1,35 +1,45 @@
 {
-  "_hinweis": "Liste der RSS-Feeds. 'ebene' ist EU, Bund, Land oder Stiftung. 'bundeslaender' (optional) begrenzt eine Quelle auf Profile aus diesen Ländern, z. B. [\"BW\", \"RP\", \"TH\"] für die Carl-Zeiss-Stiftung; fehlt es, gilt die Quelle für alle. 'standard_thema' wird nur benutzt, wenn keine KI läuft.",
+  "_hinweis": "Liste der RSS-Feeds. 'ebene' ist EU, Bund, Land oder Stiftung. 'bundeslaender' (optional) begrenzt eine Quelle auf Profile aus diesen Ländern, z. B. [\"BW\", \"RP\", \"TH\"] für die Carl-Zeiss-Stiftung; fehlt es, gilt die Quelle für alle. 'standard_thema' wird nur benutzt, wenn keine KI läuft. 'kurzname' erscheint im Digest. 'standard_art' (inhalt oder foerdermassnahme) gilt, wenn die KI nichts anderes erkennt.",
   "quellen": [
     {
       "name": "DFG – Informationen für die Wissenschaft (Ausschreibungen)",
       "ebene": "Bund",
       "standard_thema": "dfg",
-      "url": "https://www.dfg.de/service/rss/de/323556/feed.rss"
+      "url": "https://www.dfg.de/service/rss/de/323556/feed.rss",
+      "kurzname": "DFG",
+      "standard_art": "foerdermassnahme"
     },
     {
       "name": "DFG – Pressemitteilungen",
       "ebene": "Bund",
       "standard_thema": "dfg",
-      "url": "https://www.dfg.de/service/rss/de/324312/feed.rss"
+      "url": "https://www.dfg.de/service/rss/de/324312/feed.rss",
+      "kurzname": "DFG",
+      "standard_art": "inhalt"
     },
     {
       "name": "Förderberatung des Bundes – alle Bekanntmachungen",
       "ebene": "Bund",
       "standard_thema": "bund",
-      "url": "https://www.foerderinfo.bund.de/foerderinfo/de/services/rss/bekanntmachungen-alle/rssnewsfeed.xml"
+      "url": "https://www.foerderinfo.bund.de/foerderinfo/de/services/rss/bekanntmachungen-alle/rssnewsfeed.xml",
+      "kurzname": "Bekanntmachung des Bundes",
+      "standard_art": "foerdermassnahme"
     },
     {
       "name": "Hochschulrektorenkonferenz (HRK)",
       "ebene": "Bund",
       "standard_thema": "strategie",
-      "url": "https://www.hrk.de/rss-feed-en/rss.xml"
+      "url": "https://www.hrk.de/rss-feed-en/rss.xml",
+      "kurzname": "HRK",
+      "standard_art": "inhalt"
     },
     {
       "name": "EU-Kommission – Research & Innovation News",
       "ebene": "EU",
       "standard_thema": "eu",
-      "url": "https://research-and-innovation.ec.europa.eu/node/2/rss_en"
+      "url": "https://research-and-innovation.ec.europa.eu/node/2/rss_en",
+      "kurzname": "EU-Kommission",
+      "standard_art": "inhalt"
     }
   ]
 }
