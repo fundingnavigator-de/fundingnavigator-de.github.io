@@ -186,7 +186,11 @@ def lade_volltext(url):
             if b not in gesehen:
                 gesehen.add(b)
                 teile.append(b)
-        return " ".join(teile)[:VOLLTEXT_ZEICHEN]
+        text = " ".join(teile)[:VOLLTEXT_ZEICHEN]
+        # Schutzseiten gegen Bots (Browser-Prüfung, Captcha) sind kein Inhalt
+        if re.search(r"verifying your browser|just a moment|enable javascript|captcha|access denied", text[:300], re.I):
+            return ""
+        return text
     except Exception:
         return ""
 
@@ -230,7 +234,13 @@ ANBIETER = {
     },
     "claude": {       # Anthropic, kostenpflichtig (Guthaben in der Anthropic Console)
         "url": "https://api.anthropic.com/v1/messages",
-        "modell": "claude-sonnet-5-5",   # günstiger: LLM_MODELL=claude-haiku-5-5
+        "modell": "claude-sonnet-5-5",   # stärker; günstiger ist "claude-haiku"
+        "schluessel": "ANTHROPIC_API_KEY",
+        "pause": 2,
+    },
+    "claude-haiku": {  # Anthropic, kleineres und deutlich günstigeres Modell
+        "url": "https://api.anthropic.com/v1/messages",
+        "modell": "claude-haiku-5-5",
         "schluessel": "ANTHROPIC_API_KEY",
         "pause": 2,
     },
@@ -256,6 +266,9 @@ _STANDARD_PAUSE = ANBIETER.get(os.environ.get("LLM_ANBIETER", "groq").strip().lo
 PAUSE = int(os.environ.get("LLM_PAUSE", "") or _STANDARD_PAUSE)  # Sekunden zwischen Anfragen (Gratisgrenzen)
 
 
+FEHLENDES_SECRET = ""
+
+
 def llm_einstellungen():
     """Liefert (url, modell, schluessel) oder None, wenn kein Schlüssel hinterlegt ist."""
     name = os.environ.get("LLM_ANBIETER", "groq").strip().lower()
@@ -265,6 +278,9 @@ def llm_einstellungen():
         return None
     schluessel = os.environ.get(a["schluessel"], "").strip()
     if not schluessel:
+        global FEHLENDES_SECRET
+        FEHLENDES_SECRET = a["schluessel"]
+        print(f"   ! Das GitHub-Secret {a['schluessel']} ist leer oder fehlt (Anbieter: {name})")
         return None
     modell = os.environ.get("LLM_MODELL", "").strip() or a["modell"]
     return a["url"], modell, schluessel
@@ -1072,7 +1088,9 @@ def main():
     print("3. Qualitätsprüfung")
     bericht = []
     if not mit_ki:
-        grund = ki_fehler or ("kein API-Schlüssel hinterlegt" if not einstellungen else "keine Meldungen")
+        grund = ki_fehler or ((f"das GitHub-Secret {FEHLENDES_SECRET} ist leer oder fehlt. Unter Settings → Secrets and variables → Actions prüfen, "
+                           "ob es genau so heißt" if FEHLENDES_SECRET else "kein API-Schlüssel hinterlegt")
+                          if not einstellungen else "keine Meldungen")
         bericht.append((None, "KI", "fehler",
                         f"Keine KI-Einordnung und keine Prüfung. Entwurf enthält nur Titel. Grund: {grund}. "
                         "Nicht veröffentlichen, sondern den Lauf später neu starten."))
