@@ -36,6 +36,7 @@ from pathlib import Path
 import feedparser
 import requests
 import re
+from html.parser import HTMLParser
 
 BASIS = Path(__file__).resolve().parent
 CONFIG = BASIS / "config"
@@ -135,6 +136,74 @@ def bereinige(text):
     return html.unescape(re.sub(r"\s+", " ", text)).strip()
 
 
+VOLLTEXT_ZEICHEN = int(os.environ.get("VOLLTEXT_ZEICHEN", "2500"))  # passt in die Gratisgrenzen
+
+
+class _Haupttext(HTMLParser):
+    """Sammelt den Fließtext einer Webseite: Absätze, Listenpunkte, Zwischenüberschriften.
+    Navigation, Kopf- und Fußbereich, Skripte und Seitenleisten werden übersprungen."""
+    UEBERSPRINGEN = {"script", "style", "nav", "header", "footer", "aside", "form", "noscript", "svg"}
+    TEXTBLOECKE = {"p", "li", "h1", "h2", "h3", "h4", "td", "dd", "blockquote"}
+
+    def __init__(self):
+        super().__init__()
+        self.tiefe_aus = 0
+        self.im_block = 0
+        self.bloecke, self.aktuell = [], []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.UEBERSPRINGEN:
+            self.tiefe_aus += 1
+        elif tag in self.TEXTBLOECKE:
+            self.im_block += 1
+
+    def handle_endtag(self, tag):
+        if tag in self.UEBERSPRINGEN and self.tiefe_aus:
+            self.tiefe_aus -= 1
+        elif tag in self.TEXTBLOECKE and self.im_block:
+            self.im_block -= 1
+            if not self.im_block:
+                text = re.sub(r"\s+", " ", " ".join(self.aktuell)).strip()
+                if len(text) >= 40:
+                    self.bloecke.append(text)
+                self.aktuell = []
+
+    def handle_data(self, data):
+        if self.im_block and not self.tiefe_aus:
+            self.aktuell.append(data)
+
+
+def lade_volltext(url):
+    """Liest den Haupttext der verlinkten Originalseite. Leerer Text, wenn das nicht klappt."""
+    try:
+        antwort = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0 (Wochenueberblick-Prototyp)"})
+        if antwort.status_code != 200 or "html" not in antwort.headers.get("Content-Type", ""):
+            return ""
+        leser = _Haupttext()
+        leser.feed(antwort.text)
+        gesehen, teile = set(), []
+        for b in leser.bloecke:  # doppelte Bausteine (z. B. Cookie-Hinweise) nur einmal
+            if b not in gesehen:
+                gesehen.add(b)
+                teile.append(b)
+        return " ".join(teile)[:VOLLTEXT_ZEICHEN]
+    except Exception:
+        return ""
+
+
+def lade_volltexte(meldungen):
+    erfolg = 0
+    for m in meldungen:
+        m["volltext"] = lade_volltext(m["link"])
+        erfolg += bool(m["volltext"])
+    print(f"   Originalseite gelesen bei {erfolg} von {len(meldungen)} Meldungen")
+
+
+def quelltext(m):
+    """Alles, was als Beleg zählt: Titel, Feed-Text und Text der Originalseite."""
+    return " ".join([m.get("titel", ""), m.get("text", ""), m.get("volltext", "")])
+
+
 # ---------------------------------------------------------------------------
 # 2. Einordnen – mit KI oder einfach nach Quelle
 # ---------------------------------------------------------------------------
@@ -169,7 +238,7 @@ ANBIETER = {
         "schluessel": "OPENROUTER_API_KEY",
     },
 }
-PORTION = int(os.environ.get("LLM_PORTION", "8"))      # Meldungen pro Anfrage
+PORTION = int(os.environ.get("LLM_PORTION", "4"))      # Meldungen pro Anfrage
 PAUSE = int(os.environ.get("LLM_PAUSE", "25"))         # Sekunden zwischen Anfragen (Gratisgrenzen)
 
 
@@ -267,6 +336,7 @@ def ki_analyse(meldungen, themen, einstellungen):
             f"[{i}] Quelle: {m['quelle']} | Ebene: {m['ebene']}"
             f"{' | Gilt für: ' + ', '.join(m['bundeslaender']) if m['bundeslaender'] else ''}\n"
             f"Titel: {m['titel']}\nText: {m['text']}"
+            f"{chr(10) + 'Originalseite: ' + m['volltext'] if m.get('volltext') else ''}"
             for i, m in teil
         )
         prompt = f"""{GRUNDREGELN}
@@ -284,11 +354,18 @@ JSON-Form:
   "relevant": true/false (false bei reinen Personalien, Preisen ohne Förderbezug, Messen, Konferenzberichten, Veranstaltungshinweisen und Meldungen ohne erkennbaren Bezug zur Forschungsförderung in Deutschland),
   "titel_de": "Titel auf Deutsch, sachlich, höchstens 15 Wörter; bei deutschem Titel diesen kürzen oder übernehmen",
   "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
-  "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang?",
-  "bedeutung": "Telegrammstil: Was heißt das für die Forschungsförderung an Universitäten und Hochschulen?",
+  "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang? Nur, was die Quelle selbst als Ziel oder Grund nennt; sonst \"\".",
+  "bedeutung": "Telegrammstil: Was heißt das für Universitäten und Hochschulen? NUR ausfüllen, wenn die Quelle selbst Folgen, Zielgruppen, Antragsberechtigte oder Beteiligungsmöglichkeiten nennt. Sonst \"\". Nie vermuten.",
+  "belege": {{"was": "wörtliches Zitat aus Titel, Text oder Originalseite, das die Angaben in \"was\" stützt", "warum": "wörtliches Zitat für \"warum\"", "bedeutung": "wörtliches Zitat für \"bedeutung\""}},
   "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen",
   "weiterlesen": [bis zu 2 ids aus der Liste "Weiterlesen", die den Hintergrund vertiefen; keine passende: []]
 }}]}}
+
+BELEGPFLICHT: Zu "was", "warum" und "bedeutung" gehört je ein Zitat in "belege": ein zusammenhängender
+Satzteil von mindestens 5 Wörtern, Zeichen für Zeichen aus der Quelle kopiert, in der Originalsprache
+(also bei englischen Quellen englisch). Nicht übersetzen, nicht umformulieren, nicht kürzen innerhalb des Zitats.
+Ein Programm sucht jedes Zitat wörtlich in der Quelle. Findet es das Zitat nicht, wird der Satz gelöscht.
+Gibt es kein passendes Zitat, das Feld leer lassen ("").
 
 Weiterlesen (nur diese ids verwenden, keine eigenen Links):
 {seitenliste}
@@ -829,6 +906,7 @@ def main():
     print(f"1. Feeds einlesen (letzte {TAGE} Tage)")
     meldungen = sammle_meldungen(quellen)
     print(f"   {len(meldungen)} Meldungen insgesamt")
+    lade_volltexte(meldungen)
 
     print("2. Einordnen")
     einstellungen = llm_einstellungen()
@@ -857,16 +935,20 @@ def main():
         for i, grund in analyse.get("ki_fehler", []):
             bericht.append((i, "KI", "fehler", f"Nur einfache Einordnung (nur Titel). Grund: {grund}"))
         kandidaten_weiterlesen(meldungen, analyse)
+        bericht += pruefung.pruefe_belege(meldungen, analyse, quelltext)  # Zitat muss wörtlich in der Quelle stehen
         bericht += pruefung.regel_korrekturen(meldungen, analyse)
         time.sleep(PAUSE)
         bericht += pruefung.ki_pruefung(meldungen, analyse, einstellungen, frage_llm, WEITERLESEN, pause=PAUSE)
         bericht += pruefung.regel_korrekturen(meldungen, analyse)  # auch die Korrekturen der Prüfung nachprüfen
     print(f"   {len(bericht)} Einträge im Prüfbericht")
 
+    pruefpunkte = pruefung.streiche_unsichere(bericht, analyse) if mit_ki else []
+    print(f"   {len(pruefpunkte)} unsichere Sätze vorsichtshalber gestrichen")
+
     AUSGABE.mkdir(exist_ok=True)
     with open(AUSGABE / "analyse.json", "w", encoding="utf-8") as f:
         json.dump({"kw": kw, "meldungen": meldungen, "analyse": analyse}, f, ensure_ascii=False, indent=2)
-    pruefpunkte = pruefung.schreibe_bericht(AUSGABE / "pruefbericht.html", meldungen, bericht, kw, analyse)
+    pruefung.schreibe_bericht(AUSGABE / "pruefbericht.html", meldungen, bericht, kw, analyse, pruefpunkte)
     with open(AUSGABE / "pruefpunkte.json", "w", encoding="utf-8") as f:
         json.dump(pruefpunkte, f, ensure_ascii=False, indent=2)
 

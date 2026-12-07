@@ -37,6 +37,48 @@ WARNUNGEN = [
 ]
 
 
+BELEGFELDER = ["was", "warum", "bedeutung"]
+
+
+def _normal(text):
+    """Vereinheitlicht Text für den wörtlichen Vergleich: Kleinschreibung, Leerzeichen,
+    Anführungszeichen, Bindestriche und weiche Trennzeichen."""
+    text = (text or "").lower().replace("\u00ad", "")
+    for alt, neu in (("„", '"'), ("“", '"'), ("”", '"'), ("‚", "'"), ("‘", "'"), ("’", "'"),
+                     ("–", "-"), ("—", "-"), ("‑", "-"), ("\u00a0", " ")):
+        text = text.replace(alt, neu)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def zitat_gefunden(zitat, quelle):
+    """True, wenn das Zitat wörtlich in der Quelle steht. Auslassungen ("...") sind erlaubt:
+    dann muss jedes Teilstück (mindestens 15 Zeichen) für sich in der Quelle stehen."""
+    zitat = _normal(zitat).strip(' "\'')
+    if len(zitat) < 20:
+        return False
+    quelle = _normal(quelle)
+    teile = [t.strip(' "\'.,;:') for t in re.split(r"\.\.\.|…", zitat)]
+    teile = [t for t in teile if t]
+    return bool(teile) and all(len(t) >= 15 and t in quelle for t in teile)
+
+
+def pruefe_belege(meldungen, analyse, quelltext):
+    """Stufe 1a, mechanisch: Jede Aussage in "was", "warum" und "bedeutung" braucht ein Zitat,
+    das wörtlich in der Quelle steht. Sonst wird die Aussage gelöscht."""
+    bericht = []
+    for a in analyse.get("meldungen", []):
+        i = a.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(meldungen):
+            continue
+        quelle = quelltext(meldungen[i])
+        belege = a.get("belege") if isinstance(a.get("belege"), dict) else {}
+        for feld in BELEGFELDER:
+            if a.get(feld) and not zitat_gefunden(belege.get(feld, ""), quelle):
+                bericht.append((i, feld, "gestrichen", f"vorher: „{a[feld]}“"))
+                a[feld] = ""
+    return bericht
+
+
 def regel_korrekturen(meldungen, analyse):
     """Stufe 1. Ändert die Analyse direkt und gibt die Einträge für den Prüfbericht zurück."""
     bericht = []
@@ -64,7 +106,7 @@ def regel_korrekturen(meldungen, analyse):
     return bericht
 
 
-def ki_pruefung(meldungen, analyse, einstellungen, frage_llm, weiterlesen, portion=6, pause=25):
+def ki_pruefung(meldungen, analyse, einstellungen, frage_llm, weiterlesen, portion=4, pause=25):
     """Stufe 2. Lässt jede Zusammenfassung gegen ihre Quelle prüfen."""
     bericht = []
     nach_id = {w["id"]: w for w in weiterlesen}
@@ -80,7 +122,8 @@ def ki_pruefung(meldungen, analyse, einstellungen, frage_llm, weiterlesen, porti
             m = meldungen[a["index"]]
             links = "; ".join(f"{i}: {nach_id[i]['titel']}" for i in a.get("weiterlesen", []) if i in nach_id) or "keine"
             felder = "\n".join(f"  {f}: {a.get(f, '')}" for f in FELDER if a.get(f))
-            bloecke.append(f"[{a['index']}] QUELLE – Titel: {m['titel']}\nText: {m['text']}\n"
+            original = f"\nOriginalseite: {m['volltext']}" if m.get("volltext") else ""
+            bloecke.append(f"[{a['index']}] QUELLE – Titel: {m['titel']}\nText: {m['text']}{original}\n"
                            f"ZUSAMMENFASSUNG:\n{felder}\n  Mehr-dazu-Links: {links}")
         prompt = f"""Du bist Faktenprüfer für einen Wochenüberblick zur Forschungsförderung.
 Prüfe jede Zusammenfassung streng gegen ihre Quelle (nur Titel und Text der Quelle zählen).
@@ -96,6 +139,7 @@ Die Quelle ist oft nur ein kurzer Anrisstext. Prüfe deshalb je Feld unterschied
   Zahlen streichen oder korrigieren.
 - "hintergrund": Allgemeinwissen für Neulinge ist ausdrücklich erwünscht. Nur streichen oder
   korrigieren, was sachlich falsch ist oder der Quelle widerspricht.
+- Nur kürzen, korrigieren oder streichen. Keine neuen Aussagen hinzufügen.
 - Stil und Länge beibehalten. Immer "Universitäten und Hochschulen", nie "Uni".
 - Mehr-dazu-Links: nur behalten, wenn die verlinkte Seite genau das Thema der Meldung vertieft.
   Eine allgemeine Übersichtsseite zu einer Meldung über ein Einzelthema ist NICHT passend.
@@ -150,7 +194,27 @@ PRUEFFRAGEN = {
 }
 
 
-def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None):
+def streiche_unsichere(bericht, analyse):
+    """Sätze, bei denen die Prüfung unsicher bleibt, werden vorsichtshalber gestrichen.
+    Gibt sie nummeriert zurück; beim Veröffentlichen kann man einzelne per Nummer zurückholen."""
+    jetzt = {a.get("index"): a for a in analyse.get("meldungen", [])}
+    punkte = []
+    for index, feld, art, text in dict.fromkeys(bericht):
+        if art != "markiert" or feld not in FELDER or index not in jetzt:
+            continue
+        satz = jetzt[index].get(feld, "")
+        muster = next((m for m, erkl in WARNUNGEN if erkl == text), None)
+        if not satz or (muster and not re.search(muster, satz)):
+            continue
+        if any(p["index"] == index and p["feld"] == feld for p in punkte):
+            continue
+        punkte.append({"nr": len(punkte) + 1, "index": index, "feld": feld, "satz": satz,
+                       "frage": PRUEFFRAGEN.get(text, "Stimmt dieser Satz?")})
+        jetzt[index][feld] = ""
+    return punkte
+
+
+def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None, pruefpunkte=None):
     """Stufe 3. Prüfbericht, so einfach wie möglich:
     1. Ampel: veröffentlichen ja/nein. 2. Nummerierte Sätze zum Lesen, je mit einer Ja/Nein-Frage.
     3. Was automatisch geändert wurde, in ganzen Sätzen (eingeklappt).
@@ -165,19 +229,7 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None):
             return "Ganzer Wochenüberblick"
         return jetzt.get(index, {}).get("titel_de") or meldungen[index]["titel"]
 
-    # --- 1. Was muss ein Mensch lesen? Nur Warnungen, deren Satz noch im Entwurf steht ---
-    pruefpunkte = []
-    for index, feld, art, text in bericht:
-        if art != "markiert" or feld not in FELDER:
-            continue
-        satz = jetzt.get(index, {}).get(feld, "")
-        muster = next((m for m, erkl in WARNUNGEN if erkl == text), None)
-        if not satz or (muster and not re.search(muster, satz)):
-            continue
-        if any(p["index"] == index and p["feld"] == feld for p in pruefpunkte):
-            continue
-        pruefpunkte.append({"nr": len(pruefpunkte) + 1, "index": index, "feld": feld, "satz": satz,
-                            "frage": PRUEFFRAGEN.get(text, "Stimmt dieser Satz?")})
+    pruefpunkte = pruefpunkte or []
 
     ki_ausfall = any(f == "KI" and not isinstance(i, int) for i, f, a, _ in bericht if a == "fehler")
 
@@ -195,7 +247,7 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None):
         elif art == "fehler":
             satz = f"Technischer Fehler: {text}"
         elif text.startswith("vorher: ") and art == "gestrichen":
-            satz = f"Satz {ort} gelöscht, weil die Quelle ihn nicht belegt: {text[8:]}"
+            satz = f"Satz {ort} gelöscht, weil er sich nicht mit der Quelle belegen ließ: {text[8:]}"
         elif text.startswith("vorher: "):
             satz = f"Satz {ort} umformuliert, damit er zur Quelle passt. Vorher stand dort: {text[8:]}"
         else:
@@ -203,41 +255,40 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None):
         aenderungen.setdefault(titel(index), []).append(satz.strip())
 
     # --- 3. Seite zusammensetzen ---
+    n = len(pruefpunkte)
     if ki_ausfall:
         ampel = ("stopp", "⛔", "Nicht veröffentlichen.",
                  "Die KI hat in diesem Lauf nicht geantwortet. Der Entwurf enthält nur Überschriften. "
                  "Bitte den Ablauf „Wochen-Digest“ später noch einmal starten.")
-    elif pruefpunkte:
-        n = len(pruefpunkte)
-        ampel = ("lesen", "⚠️", f"Bitte {'einen Satz' if n == 1 else f'{n} Sätze'} kurz lesen.",
-                 "Danach kannst du veröffentlichen.")
+    elif n:
+        ampel = ("ok", "✅", "Du kannst veröffentlichen.",
+                 ("Ein unsicherer Satz wurde vorsichtshalber gestrichen. Du musst nur etwas tun, wenn er doch stimmt."
+                  if n == 1 else
+                  f"{n} unsichere Sätze wurden vorsichtshalber gestrichen. Du musst nur etwas tun, wenn einer davon doch stimmt."))
     else:
-        ampel = ("ok", "✅", "Alles in Ordnung. Du kannst veröffentlichen.",
-                 "Die Prüfung hat nichts gefunden, was du ansehen musst.")
+        ampel = ("ok", "✅", "Du kannst veröffentlichen.", "Die Prüfung hat nichts gefunden, was du ansehen musst.")
     teile = [f"<div class='ampel {ampel[0]}'><span class='symbol' aria-hidden='true'>{ampel[1]}</span>"
              f"<div><p class='gross'>{ampel[2]}</p><p>{ampel[3]}</p></div></div>"]
 
-    if pruefpunkte and not ki_ausfall:
+    if not ki_ausfall:
         teile.append(
-            "<h2>So gehst du vor</h2><ol class='schritte'>"
-            "<li>Lies jeden Satz unten und beantworte die Frage. Im Zweifel öffne die Quelle.</li>"
-            "<li>Merke dir die Nummern der Sätze, die nicht stimmen.</li>"
-            "<li>Veröffentlichen: In GitHub oben auf <b>Actions</b>, links auf <b>Wochenüberblick veröffentlichen</b>, "
-            "rechts auf <b>Run workflow</b>. Es öffnet sich das Feld <b>Sätze streichen</b>: "
-            "Nummern eintragen (z. B. <b>1, 3</b>) oder leer lassen. Dann auf den grünen Knopf <b>Run workflow</b>.</li></ol>"
-            "<h2>Diese Sätze bitte lesen</h2>")
+            "<h2>So veröffentlichst du</h2><p>In GitHub oben auf <b>Actions</b>, links auf "
+            "<b>Wochenüberblick veröffentlichen</b>, rechts auf <b>Run workflow</b>, dann auf den grünen Knopf "
+            "<b>Run workflow</b>.</p>")
+    if n and not ki_ausfall:
+        teile.append("<h2>" + ("Dieser Satz wurde vorsichtshalber gestrichen" if n == 1
+                               else "Diese Sätze wurden vorsichtshalber gestrichen") + "</h2>"
+                     "<p>Grund: Die Prüfung konnte nicht sicher erkennen, ob die Quelle das so sagt.</p>")
         for p in pruefpunkte:
             m = meldungen[p["index"]] if isinstance(p["index"], int) else {}
             link = f" <a href='{e(m.get('link'))}'>Quelle öffnen</a>" if m.get("link") else ""
             teile.append(
                 f"<section class='satz'><p class='nr'>Satz Nr. {p['nr']}</p>"
                 f"<blockquote>{e(p['satz'])}</blockquote>"
-                f"<p class='frage'><b>Frage:</b> {e(p['frage'])}{link}</p>"
                 f"<p class='herkunft'>Aus der Meldung „{e(titel(p['index']))}“, Abschnitt „{e(ABSCHNITT.get(p['feld'], p['feld']))}“</p>"
-                "<div class='wahl'>"
-                "<p><span aria-hidden='true'>✔</span> <b>Stimmt:</b> nichts tun.</p>"
-                f"<p><span aria-hidden='true'>✘</span> <b>Stimmt nicht:</b> beim Veröffentlichen die Nummer <b>{p['nr']}</b> eintragen.</p>"
-                "</div></section>")
+                f"<p class='frage'><b>Stimmt der Satz doch?</b>{link}<br>Dann beim Veröffentlichen ins Feld "
+                f"<b>Sätze behalten</b> die Nummer <b>{p['nr']}</b> eintragen. Sonst nichts tun.</p>"
+                "</section>")
 
     if aenderungen:
         anzahl = sum(len(v) for v in aenderungen.values())
@@ -260,7 +311,7 @@ a{color:var(--blau)}
 .satz{background:var(--karte);border:1px solid var(--linie);border-radius:12px;padding:14px 18px;margin:0 0 14px}
 .nr{margin:0;font-weight:700;color:var(--grau);font-size:.9rem}
 blockquote{margin:.4rem 0 .6rem;font-size:1.15rem;font-weight:700}
-.frage{margin:0 0 .4rem}.herkunft{margin:0;color:var(--grau);font-size:.9rem}
+.frage{margin:.6rem 0 0}.herkunft{margin:0;color:var(--grau);font-size:.9rem}
 .intro{color:var(--grau);margin:-.4rem 0 1.2rem}
 .wahl{display:flex;flex-wrap:wrap;gap:8px;margin-top:.8rem}
 .wahl p{flex:1 1 13rem;margin:0;padding:8px 12px;border:1px solid var(--linie);border-radius:8px;font-size:.95rem}
@@ -275,19 +326,21 @@ details li{margin-bottom:.4rem;color:var(--grau)}
         "<link href='https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap' rel='stylesheet'>"
         f"<style>{stil}</style></head><body><h1>Prüfbericht Wochenüberblick, KW {kw}</h1>"
         "<p class='intro'>Die KI hat den Wochenüberblick geschrieben und danach selbst geprüft. "
-        "Diese Seite zeigt dir nur, was du noch entscheiden musst.</p>"
+        "Diese Seite zeigt dir, ob du veröffentlichen kannst und was die Prüfung geändert hat.</p>"
         + "".join(teile) + "</body></html>",
         encoding="utf-8")
 
     kurz = [f"# {ampel[1]} {ampel[2]}", "", ampel[3], ""]
-    if pruefpunkte and not ki_ausfall:
-        kurz += ["## Diese Sätze bitte lesen", ""]
+    if not ki_ausfall:
+        kurz += ["**So veröffentlichst du:** oben auf *Actions*, links auf *Wochenüberblick veröffentlichen*, "
+                 "rechts auf *Run workflow*, dann auf den grünen Knopf *Run workflow*.", ""]
+    if n and not ki_ausfall:
+        kurz += ["## " + ("Vorsichtshalber gestrichen" ), ""]
         for p in pruefpunkte:
             m = meldungen[p["index"]] if isinstance(p["index"], int) else {}
             kurz += [f"**Satz Nr. {p['nr']}:** {p['satz']}  ",
-                     f"Frage: {p['frage']} [Quelle öffnen]({m.get('link', '')})  ",
-                     f"Aus: „{titel(p['index'])}“ ({ABSCHNITT.get(p['feld'], p['feld'])})", ""]
-        kurz += ["Stimmt ein Satz nicht, beim Veröffentlichen seine Nummer ins Feld „Sätze streichen“ eintragen.", ""]
+                     f"Aus: „{titel(p['index'])}“ ({ABSCHNITT.get(p['feld'], p['feld'])}) · [Quelle öffnen]({m.get('link', '')})", ""]
+        kurz += ["Stimmt ein Satz doch, beim Veröffentlichen seine Nummer ins Feld „Sätze behalten“ eintragen. Sonst nichts tun.", ""]
     kurz += ["Vollständiger Prüfbericht und Entwürfe: unten auf dieser Seite unter „Artifacts“ → „entwurf“."]
     zusammenfassung = os.environ.get("GITHUB_STEP_SUMMARY")
     if zusammenfassung:
