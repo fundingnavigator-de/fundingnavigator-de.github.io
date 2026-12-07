@@ -324,6 +324,32 @@ Fraunhofer, Max Planck, Leibniz) gemeint sind. Programmnamen genau so, wie der F
 Antworte ausschließlich mit gültigem JSON."""
 
 
+def lies_index(wert):
+    """Nummer einer Meldung aus der KI-Antwort, auch wenn sie als Text kommt ("3", "[3]", "#3")."""
+    try:
+        return int(str(wert).strip("[]# ").split()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def liste_aus_antwort(antwort, schluessel):
+    """Findet die Ergebnisliste in der KI-Antwort, auch wenn sie anders heißt oder anders verpackt ist."""
+    if isinstance(antwort, list):
+        return antwort
+    if not isinstance(antwort, dict):
+        return []
+    for k, v in antwort.items():
+        if k.lower() == schluessel and isinstance(v, list):
+            return v
+    listen = [v for v in antwort.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
+    if len(listen) == 1:
+        return listen[0]
+    werte = [v for v in antwort.values() if isinstance(v, dict) and "index" in v]
+    if werte:  # z. B. {"0": {...}, "1": {...}}
+        return werte
+    return [antwort] if "index" in antwort else []
+
+
 def ki_analyse(meldungen, themen, einstellungen):
     themenliste = "\n".join(f"- {t['id']}: {t['titel']} ({t['beschreibung']})" for t in themen)
     seitenliste = "\n".join(f"- {w['id']}: {w['titel']}" for w in WEITERLESEN)
@@ -385,8 +411,19 @@ Meldungen:
             time.sleep(PAUSE)
         erste = False
         try:
-            ergebnisse += frage_llm(einstellungen, bau_prompt(teil)).get("meldungen", [])
-            print(f"   Meldungen {teil[0][0] + 1}-{teil[-1][0] + 1} eingeordnet")
+            antwort = frage_llm(einstellungen, bau_prompt(teil))
+            erwartet = {i for i, _ in teil}
+            brauchbar = []
+            for eintrag in liste_aus_antwort(antwort, "meldungen"):
+                if isinstance(eintrag, dict) and lies_index(eintrag.get("index")) in erwartet:
+                    eintrag["index"] = lies_index(eintrag["index"])
+                    if isinstance(eintrag.get("relevant"), str):
+                        eintrag["relevant"] = eintrag["relevant"].strip().lower() not in ("false", "nein", "no", "0")
+                    brauchbar.append(eintrag)
+            if not brauchbar:  # nie stillschweigend verwerfen
+                raise RuntimeError(f"Antwort ohne zuordenbare Meldungen: {json.dumps(antwort, ensure_ascii=False)[:300]}")
+            ergebnisse += brauchbar
+            print(f"   Meldungen {teil[0][0] + 1}-{teil[-1][0] + 1} eingeordnet ({len(brauchbar)} zugeordnet)")
         except Exception as fehler:
             if len(teil) > 1:
                 mitte = len(teil) // 2
@@ -941,6 +978,17 @@ def main():
         bericht += pruefung.ki_pruefung(meldungen, analyse, einstellungen, frage_llm, WEITERLESEN, pause=PAUSE)
         bericht += pruefung.regel_korrekturen(meldungen, analyse)  # auch die Korrekturen der Prüfung nachprüfen
     print(f"   {len(bericht)} Einträge im Prüfbericht")
+
+    # Plausibilitätsprüfung: Ein leerer Entwurf darf nie als "in Ordnung" durchgehen
+    eingeordnet = [x for x in analyse.get("meldungen", []) if isinstance(x.get("index"), int)]
+    relevant = [x for x in eingeordnet if x.get("relevant", True)]
+    print(f"   Diagnose: {len(meldungen)} Meldungen, {len(eingeordnet)} eingeordnet, {len(relevant)} relevant")
+    for x in eingeordnet:
+        print(f"     [{x['index']}] relevant={x.get('relevant', True)} themen={x.get('themen')} "
+              f"art={x.get('art')} | {meldungen[x['index']]['titel'][:70] if x['index'] < len(meldungen) else '?'}")
+    if mit_ki and meldungen and not relevant:
+        bericht.append((None, "LEER", "fehler",
+                        f"Von {len(meldungen)} Meldungen hat die KI {len(eingeordnet)} eingeordnet und keine als relevant markiert."))
 
     pruefpunkte = pruefung.streiche_unsichere(bericht, analyse) if mit_ki else []
     print(f"   {len(pruefpunkte)} unsichere Sätze vorsichtshalber gestrichen")

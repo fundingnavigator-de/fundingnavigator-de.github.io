@@ -156,7 +156,11 @@ Nur Felder in "korrekturen" aufnehmen, die sich ändern.
 
 {chr(10).join(bloecke)}"""
         try:
-            ergebnis = frage_llm(einstellungen, prompt).get("pruefung", [])
+            from digest import liste_aus_antwort, lies_index
+            ergebnis = liste_aus_antwort(frage_llm(einstellungen, prompt), "pruefung")
+            for p in ergebnis:
+                if isinstance(p, dict):
+                    p["index"] = lies_index(p.get("index"))
         except Exception as fehler:
             bericht.append((None, "prüfung", "fehler", f"Prüfdurchgang für eine Portion fehlgeschlagen: {fehler}"))
             continue
@@ -232,11 +236,12 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None, pruefpunkte=Non
     pruefpunkte = pruefpunkte or []
 
     ki_ausfall = any(f == "KI" and not isinstance(i, int) for i, f, a, _ in bericht if a == "fehler")
+    leer = next((x for i, f, a, x in bericht if f == "LEER"), None)
 
     # --- 2. Was wurde automatisch geändert? In ganzen Sätzen ---
     aenderungen = {}
     for index, feld, art, text in bericht:
-        if art in ("markiert", "hinweis") or (feld == "KI" and not isinstance(index, int)):
+        if art in ("markiert", "hinweis") or (feld in ("KI", "LEER") and not isinstance(index, int)):
             continue
         ort = f"im Abschnitt „{ABSCHNITT[feld]}“" if feld in ABSCHNITT else ""
         text = str(text)
@@ -256,7 +261,12 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None, pruefpunkte=Non
 
     # --- 3. Seite zusammensetzen ---
     n = len(pruefpunkte)
-    if ki_ausfall:
+    if leer and not ki_ausfall:
+        ampel = ("stopp", "⛔", "Nicht veröffentlichen. Der Entwurf ist leer.",
+                 f"{leer} Das ist vermutlich ein Fehler, keine ruhige Woche. "
+                 "Bitte den Ablauf „Wochen-Digest“ noch einmal starten. Bleibt es leer, Claude Bescheid geben.")
+        ki_ausfall = True  # keine Veröffentlichungsanleitung zeigen
+    elif ki_ausfall:
         ampel = ("stopp", "⛔", "Nicht veröffentlichen.",
                  "Die KI hat in diesem Lauf nicht geantwortet. Der Entwurf enthält nur Überschriften. "
                  "Bitte den Ablauf „Wochen-Digest“ später noch einmal starten.")
