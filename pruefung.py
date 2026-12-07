@@ -79,6 +79,37 @@ def pruefe_belege(meldungen, analyse, quelltext):
     return bericht
 
 
+ZIELGRUPPENWOERTER = r"(universit|hochschul|antragsberechtigt|richtet sich an|können sich bewerben|können anträge)"
+
+
+def pruefe_hintergrund(meldungen, analyse, quelltext):
+    """Stufe 1b, mechanisch: Der Hintergrund darf allgemein erklären, aber keine konkreten Angaben
+    erfinden. Ein Satz fliegt raus, wenn er
+      - eine Zahl enthält, die nicht in der Quelle steht, oder
+      - eine Zielgruppe nennt (z. B. Universitäten, antragsberechtigt), die in der Quelle nicht vorkommt."""
+    bericht = []
+    for a in analyse.get("meldungen", []):
+        i = a.get("index")
+        if not isinstance(i, int) or not 0 <= i < len(meldungen) or not a.get("hintergrund"):
+            continue
+        quelle = _normal(quelltext(meldungen[i]))
+        quelle_ziffern = re.sub(r"[.\s]", "", quelle)
+        behalten = []
+        for satz in re.split(r"(?<=[.!?])\s+", a["hintergrund"].strip()):
+            n = _normal(satz)
+            zahlen = [z.replace(".", "") for z in re.findall(r"\d[\d.]*\d|\d", n)]
+            fremde_zahl = any(z not in quelle_ziffern for z in zahlen)
+            treffer = re.findall(ZIELGRUPPENWOERTER, n)
+            fremde_gruppe = any(w not in quelle for w in treffer)
+            if fremde_zahl or fremde_gruppe:
+                grund = "eine Zahl" if fremde_zahl else "eine Zielgruppe"
+                bericht.append((i, "hintergrund", "gestrichen", f"vorher: „{satz}“"))
+            else:
+                behalten.append(satz)
+        a["hintergrund"] = " ".join(behalten)
+    return bericht
+
+
 def regel_korrekturen(meldungen, analyse):
     """Stufe 1. Ändert die Analyse direkt und gibt die Einträge für den Prüfbericht zurück."""
     bericht = []
@@ -96,6 +127,12 @@ def regel_korrekturen(meldungen, analyse):
             for muster, erklaerung in WARNUNGEN:
                 if re.search(muster, text):
                     bericht.append((a.get("index"), feld, "markiert", erklaerung))
+    for a in analyse.get("meldungen", []):
+        for feld in ("warum", "bedeutung"):
+            text = a.get(feld) or ""
+            if text and len(re.findall(r"\w+", text)) < 4:
+                bericht.append((a.get("index"), feld, "gestrichen", f"Zu kurz und ohne Aussage gelöscht: „{text}“"))
+                a[feld] = ""
     for p in analyse.get("trend_punkte", []) or []:
         if isinstance(p, dict) and p.get("text"):
             for muster, ersatz, erklaerung in ERSETZUNGEN:
@@ -131,7 +168,8 @@ Prüfe jede Zusammenfassung streng gegen ihre Quelle (nur Titel und Text der Que
 Die Quelle ist oft nur ein kurzer Anrisstext. Prüfe deshalb je Feld unterschiedlich streng:
 - "titel_de" und "was": streng. Nur Fakten aus der Quelle (Zahlen, Fristen, wer antragsberechtigt ist,
   Laufzeit). Nicht belegte Fakten streichen.
-- "bedeutung": Konkrete Folgen nur, wenn die Quelle sie nennt (z. B. "zusätzliche Mittel",
+- "bedeutung": Muss eine konkrete Folge für Universitäten, Hochschulen oder Forschende sein. Ein Argument
+  oder eine Begründung des Absenders ist keine Folge: dann streichen. Konkrete Folgen nur, wenn die Quelle sie nennt (z. B. "zusätzliche Mittel",
   "profitieren", "können teilnehmen", "antragsberechtigt"). Sonst NICHT leer lassen, sondern vorsichtig
   umformulieren: "Auswirkungen noch offen; beobachten, ob ..." oder "Relevant für ..., falls ...".
 - "warum": Einordnung in den größeren Zusammenhang ist erwünscht. Behalten, wenn sie allgemein
@@ -259,6 +297,26 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None, pruefpunkte=Non
             satz = f"{text} {ort}."
         aenderungen.setdefault(titel(index), []).append(satz.strip())
 
+    # Übersetzungen je Meldung zu einer Zeile zusammenfassen
+    for k, saetze in aenderungen.items():
+        orte = [s_[len("Ins Deutsche übersetzt im Abschnitt "):-1] for s_ in saetze if s_.startswith("Ins Deutsche übersetzt im Abschnitt")]
+        if len(orte) > 1:
+            rest = [s_ for s_ in saetze if not s_.startswith("Ins Deutsche übersetzt im Abschnitt")]
+            aenderungen[k] = [f"Ins Deutsche übersetzt: {', '.join(orte)}."] + rest
+
+    # Rückmeldung: Was nicht im Überblick steht, und warum
+    eingeordnet = set()
+    for x in (analyse or {}).get("meldungen", []):
+        if isinstance(x.get("index"), int):
+            eingeordnet.add(x["index"])
+            if not x.get("relevant", True):
+                aenderungen.setdefault(titel(x["index"]), []).append(
+                    "Nicht in den Überblick aufgenommen: Die KI hat die Meldung als nicht relevant für "
+                    "Forschungsförderung eingestuft (z. B. Veranstaltungsbericht, Personalie).")
+    for i, m in enumerate(meldungen):
+        if analyse and i not in eingeordnet:
+            aenderungen.setdefault(m["titel"], []).append("Nicht in den Überblick aufgenommen: Die KI hat diese Meldung nicht eingeordnet.")
+
     # --- 3. Seite zusammensetzen ---
     n = len(pruefpunkte)
     if leer and not ki_ausfall:
@@ -267,9 +325,12 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None, pruefpunkte=Non
                  "Bitte den Ablauf „Wochen-Digest“ noch einmal starten. Bleibt es leer, Claude Bescheid geben.")
         ki_ausfall = True  # keine Veröffentlichungsanleitung zeigen
     elif ki_ausfall:
+        grund = next((str(x) for i, f, art_, x in bericht if f == "KI" and not isinstance(i, int)), "")
+        grund = grund.split("Grund: ", 1)[-1].split(". Nicht veröffentlichen")[0] if "Grund: " in grund else ""
         ampel = ("stopp", "⛔", "Nicht veröffentlichen.",
-                 "Die KI hat in diesem Lauf nicht geantwortet. Der Entwurf enthält nur Überschriften. "
-                 "Bitte den Ablauf „Wochen-Digest“ später noch einmal starten.")
+                 "Die KI hat in diesem Lauf nicht geantwortet. Der Entwurf enthält nur Überschriften."
+                 + (f" Grund: {grund}." if grund else "")
+                 + " Ist der Grund ein Schlüssel- oder Tarifproblem, erst das beheben, sonst den Lauf später neu starten.")
     elif n:
         ampel = ("ok", "✅", "Du kannst veröffentlichen.",
                  ("Ein unsicherer Satz wurde vorsichtshalber gestrichen. Du musst nur etwas tun, wenn er doch stimmt."

@@ -228,6 +228,12 @@ ANBIETER = {
         "schluessel": "GROQ_API_KEY",
         "pause": 25,   # Gratisgrenze: wenige tausend Wörter pro Minute
     },
+    "claude": {       # Anthropic, kostenpflichtig (Guthaben in der Anthropic Console)
+        "url": "https://api.anthropic.com/v1/messages",
+        "modell": "claude-sonnet-5-5",   # günstiger: LLM_MODELL=claude-haiku-5-5
+        "schluessel": "ANTHROPIC_API_KEY",
+        "pause": 2,
+    },
     "mistral": {      # Mistral AI, Paris; Server in der EU
         "url": "https://api.mistral.ai/v1/chat/completions",
         "modell": "mistral-medium-latest",
@@ -264,6 +270,10 @@ def llm_einstellungen():
     return a["url"], modell, schluessel
 
 
+class AnbieterGesperrt(RuntimeError):
+    """Schlüssel ungültig, kein Tarif/Guthaben oder Modell unbekannt: Wiederholen ist zwecklos."""
+
+
 def frage_llm(einstellungen, prompt):
     """Fragt das Sprachmodell und liefert die JSON-Antwort als Python-Daten.
     Bis zu 4 Versuche. Gründe für Wiederholung:
@@ -272,38 +282,45 @@ def frage_llm(einstellungen, prompt):
       JSON-Prüfung des Anbieters; dann prüfen wir selbst."""
     url, modell, schluessel = einstellungen
     letzter_fehler = ""
+    anthropic = "api.anthropic.com" in url  # eigene Schnittstelle, nicht OpenAI-kompatibel
     for versuch in range(4):
         daten = {
             "model": modell,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2 if versuch == 0 else 0.4,
         }
-        if versuch < 2:
-            daten["response_format"] = {"type": "json_object"}
+        if anthropic:
+            daten["max_tokens"] = 8000
+            daten["system"] = "Antworte ausschließlich mit einem gültigen JSON-Objekt, ohne Text davor oder danach."
+            kopf = {"x-api-key": schluessel, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        else:
+            if versuch < 2:
+                daten["response_format"] = {"type": "json_object"}
+            kopf = {"Authorization": f"Bearer {schluessel}", "Content-Type": "application/json"}
         try:
-            antwort = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {schluessel}", "Content-Type": "application/json"},
-                json=daten,
-                timeout=300,
-            )
+            antwort = requests.post(url, headers=kopf, json=daten, timeout=300)
         except requests.RequestException as fehler:
             letzter_fehler = f"Verbindung: {fehler}"
             time.sleep(20)
             continue
-        if antwort.status_code == 429:  # Gratisgrenze erreicht: kurz warten, neu versuchen
+        if antwort.status_code in (429, 529):  # Grenze erreicht oder überlastet: kurz warten, neu versuchen
             letzter_fehler = "429 Gratisgrenze"
             time.sleep(60)
             continue
         if antwort.status_code >= 400:
             letzter_fehler = f"{antwort.status_code}: {antwort.text[:300]}"
             print(f"   ! Anbieter-Fehler (Versuch {versuch + 1}): {letzter_fehler}")
-            if antwort.status_code in (401, 403, 404):  # Schlüssel/Modell falsch: Wiederholen hilft nicht
-                break
+            if antwort.status_code in (401, 402, 403, 404):  # Schlüssel, Tarif oder Modell: Wiederholen hilft nicht
+                grund = {401: "Schlüssel ungültig", 402: "kein Tarif oder Guthaben beim Anbieter aktiv",
+                         403: "Zugriff verweigert", 404: "Modell oder Adresse unbekannt"}[antwort.status_code]
+                raise AnbieterGesperrt(f"{grund} ({letzter_fehler})")
             time.sleep(10)
             continue
         try:
-            text = antwort.json()["choices"][0]["message"]["content"]
+            if anthropic:
+                text = "".join(b.get("text", "") for b in antwort.json()["content"] if b.get("type") == "text")
+            else:
+                text = antwort.json()["choices"][0]["message"]["content"]
             return json.loads(text[text.index("{"): text.rindex("}") + 1])
         except (ValueError, KeyError, IndexError) as fehler:
             letzter_fehler = f"Antwort nicht lesbar: {fehler}"
@@ -440,6 +457,8 @@ Meldungen:
             if fehlend:  # von der KI ausgelassen: einzeln noch einmal fragen
                 print(f"   ! {len(fehlend)} Meldung(en) ausgelassen, frage einzeln nach")
                 warteschlange[:0] = [[x] for x in fehlend]
+        except AnbieterGesperrt:
+            raise  # sofort abbrechen, statt jede Meldung einzeln zu versuchen
         except Exception as fehler:
             if len(teil) > 1:
                 mitte = len(teil) // 2
