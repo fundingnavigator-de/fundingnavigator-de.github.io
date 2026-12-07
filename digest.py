@@ -234,13 +234,15 @@ ANBIETER = {
     },
     "claude": {       # Anthropic, kostenpflichtig (Guthaben in der Anthropic Console)
         "url": "https://api.anthropic.com/v1/messages",
-        "modell": "claude-sonnet-5-5",   # stärker; günstiger ist "claude-haiku"
+        "modell": "auto:sonnet",   # jeweils neuestes aktives Sonnet-Modell (aus der Modellliste von Anthropic)
+        "ersatz": "claude-sonnet-5-5",
         "schluessel": "ANTHROPIC_API_KEY",
         "pause": 2,
     },
     "claude-haiku": {  # Anthropic, kleineres und deutlich günstigeres Modell
         "url": "https://api.anthropic.com/v1/messages",
-        "modell": "claude-haiku-5-5",
+        "modell": "auto:haiku",    # jeweils neuestes aktives Haiku-Modell
+        "ersatz": "claude-haiku-5-5",
         "schluessel": "ANTHROPIC_API_KEY",
         "pause": 2,
     },
@@ -252,7 +254,7 @@ ANBIETER = {
     },
     "gemini": {
         "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "modell": "gemini-3.5-flash-lite",   # von Google empfohlen (Stand Dez. 2026)
+        "modell": "gemini-flash-latest",   # Sammelname von Google: zeigt immer auf das neueste Flash-Modell
         "schluessel": "GEMINI_API_KEY",
     },
     "openrouter": {
@@ -283,10 +285,70 @@ def llm_einstellungen():
         print(f"   ! Das GitHub-Secret {a['schluessel']} ist leer oder fehlt (Anbieter: {name})")
         return None
     modell = os.environ.get("LLM_MODELL", "").strip() or a["modell"]
+    if modell.startswith("auto:"):
+        modell = neuestes_claude_modell(modell[5:], schluessel) or a.get("ersatz", modell[5:])
     return a["url"], modell, schluessel
 
 
+def neuestes_claude_modell(linie, schluessel):
+    """Fragt bei Anthropic die Modellliste ab (neueste zuerst) und nimmt das erste aktive Modell
+    der gewünschten Linie (sonnet, haiku, opus). Klappt das nicht, gilt das Ersatzmodell."""
+    try:
+        antwort = requests.get("https://api.anthropic.com/v1/models", params={"limit": 100}, timeout=30,
+                               headers={"x-api-key": schluessel, "anthropic-version": "2023-06-01"})
+        antwort.raise_for_status()
+        for m in antwort.json().get("data", []):
+            if m.get("line") == linie and m.get("lifecycle", "active") == "active":
+                print(f"   Neuestes {linie}-Modell laut Anthropic: {m['id']}")
+                return m["id"]
+    except Exception as fehler:
+        print(f"   ! Modellliste nicht abrufbar ({fehler}), nehme Ersatzmodell")
+    return None
+
+
 ABGELEHNT = {}  # Modell -> Einstellungen, die es ablehnt (z. B. "temperature")
+GENUTZTE_MODELLE = set()  # welche Modelle tatsächlich geantwortet haben (für den Prüfbericht)
+VERBRAUCH = {}            # Modell -> [Eingabe-Tokens, Ausgabe-Tokens, Anfragen]
+
+# US-Dollar je 1 Million Tokens (Eingabe, Ausgabe). Quelle: Preisliste von Anthropic, Stand Dez. 2026.
+# Gilt für die ganze Modelllinie; ändert Anthropic die Preise, hier anpassen.
+PREISE = {
+    "claude-opus": (4.00, 20.00),
+    "claude-sonnet": (2.00, 10.00),
+    "claude-haiku": (0.10, 0.50),   # bis 100.000 Tokens pro Anfrage; unsere Anfragen liegen weit darunter
+}
+PREISSTAND = "Preisliste Anthropic, Stand Dez. 2026"
+
+
+def tausender(n):
+    return f"{n:,}".replace(",", ".")
+
+
+def dezimal(x):
+    return f"{x:.2f}".replace(".", ",")
+
+
+def kosten_text():
+    """Kurze Zeile für den Prüfbericht: Anfragen, Tokens und geschätzte Kosten des Laufs."""
+    if not VERBRAUCH:
+        return ""
+    teile, summe, bekannt = [], 0.0, True
+    for modell, (ein, aus, n) in sorted(VERBRAUCH.items()):
+        preis = next((p for k, p in PREISE.items() if modell.startswith(k)), None)
+        if preis:
+            summe += ein / 1e6 * preis[0] + aus / 1e6 * preis[1]
+        elif modell.startswith(("claude", "gpt-4", "gpt-5", "o1", "o3")):
+            bekannt = False  # kostenpflichtig, aber kein Preis hinterlegt
+        teile.append(f"{n} Anfragen, {tausender(ein)} Tokens Eingabe, {tausender(aus)} Tokens Ausgabe")
+    if not bekannt:
+        kosten = "Kosten unbekannt (kein Preis hinterlegt)"
+    elif summe == 0:
+        kosten = "Kosten: 0 US-Dollar (kostenlose Stufe)"
+    else:
+        monat = summe * 52 / 12
+        kosten = (f"Kosten dieses Laufs: ca. {dezimal(summe)} US-Dollar, bei wöchentlichem Lauf ca. {dezimal(monat)} "
+                  f"US-Dollar im Monat ({PREISSTAND})")
+    return "; ".join(teile) + ". " + kosten
 
 
 class AnbieterGesperrt(RuntimeError):
@@ -358,6 +420,14 @@ def frage_llm(einstellungen, prompt):
             time.sleep(10)
             continue
         try:
+            daten_antwort = antwort.json()
+            genutzt = str(daten_antwort.get("model") or modell)
+            GENUTZTE_MODELLE.add(genutzt)
+            u = daten_antwort.get("usage") or {}
+            v = VERBRAUCH.setdefault(genutzt, [0, 0, 0])
+            v[0] += int(u.get("input_tokens") or u.get("prompt_tokens") or 0)
+            v[1] += int(u.get("output_tokens") or u.get("completion_tokens") or 0)
+            v[2] += 1
             if anthropic:
                 text = "".join(b.get("text", "") for b in antwort.json()["content"] if b.get("type") == "text")
             else:
@@ -1105,7 +1175,7 @@ def main():
         try:
             analyse = ki_analyse(meldungen, themen, einstellungen)
             mit_ki = True
-            print(f"   mit KI eingeordnet ({einstellungen[1]})")
+            print(f"   mit KI eingeordnet (angefragt: {einstellungen[1]})")
         except Exception as fehler:
             ki_fehler = str(fehler)[:500]
             print(f"   ! KI nicht erreichbar ({fehler}), nutze einfache Einordnung")
@@ -1149,6 +1219,11 @@ def main():
         bericht.append((None, "LEER", "fehler",
                         f"Von {len(meldungen)} Meldungen hat die KI {len(eingeordnet)} eingeordnet und keine als relevant markiert."))
 
+    analyse["modelle"] = sorted(GENUTZTE_MODELLE)
+    analyse["kosten"] = kosten_text()
+    if GENUTZTE_MODELLE:
+        print(f"   Geantwortet hat: {', '.join(sorted(GENUTZTE_MODELLE))}")
+        print(f"   Verbrauch: {analyse['kosten']}")
     pruefpunkte = pruefung.streiche_unsichere(bericht, analyse) if mit_ki else []
     print(f"   {len(pruefpunkte)} unsichere Sätze vorsichtshalber gestrichen")
 

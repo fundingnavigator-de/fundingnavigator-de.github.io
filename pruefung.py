@@ -371,6 +371,11 @@ def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None, pruefpunkte=Non
         if analyse and i not in eingeordnet:
             aenderungen.setdefault(m["titel"], []).append("Nicht in den Überblick aufgenommen: Die KI hat diese Meldung nicht eingeordnet.")
 
+    modelle = (analyse or {}).get("modelle") or []
+    kosten = (analyse or {}).get("kosten") or ""
+    modellzeile_html = (f"<p style='color:var(--grau);font-size:.9rem;margin-top:2rem'>Sprachmodell dieses Laufs: "
+                        f"{e(', '.join(modelle))}" + (f"<br>{e(kosten)}" if kosten else "") + "</p>") if modelle else ""
+
     # --- 3. Seite zusammensetzen ---
     n = len(pruefpunkte)
     if leer and not ki_ausfall:
@@ -452,10 +457,12 @@ details li{margin-bottom:.4rem;color:var(--grau)}
         f"<style>{stil}</style></head><body><h1>Prüfbericht Wochenüberblick, KW {kw}</h1>"
         "<p class='intro'>Die KI hat den Wochenüberblick geschrieben und danach selbst geprüft. "
         "Diese Seite zeigt dir, ob du veröffentlichen kannst und was die Prüfung geändert hat.</p>"
-        + "".join(teile) + "</body></html>",
+        + "".join(teile) + modellzeile_html + "</body></html>",
         encoding="utf-8")
 
     kurz = [f"# {ampel[1]} {ampel[2]}", "", ampel[3], ""]
+    if modelle:
+        kurz += [f"Sprachmodell: {', '.join(modelle)}  ", (analyse or {}).get("kosten") or "", ""]
     if not ki_ausfall:
         kurz += ["**So veröffentlichst du:** oben auf *Actions*, links auf *Wochenüberblick veröffentlichen*, "
                  "rechts auf *Run workflow*, dann auf den grünen Knopf *Run workflow*.", ""]
