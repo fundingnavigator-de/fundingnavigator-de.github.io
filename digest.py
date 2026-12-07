@@ -447,10 +447,11 @@ Schreibe auf Deutsch, sachlich, kurz und in einfacher Sprache. Fachbegriffe und 
 beim ersten Auftreten kurz erklären. Erfinde nichts: Wenn der Text etwas nicht hergibt, lass es weg. Behaupte keine Folgen, die die Quelle
 nicht nennt (z. B. "zusätzliche Fördermittel", "Universitäten können mitwirken"). Wenn die Folgen noch
 offen sind, schreibe das so: "Auswirkungen noch offen; beobachten, ob ...".
-Stil für "was", "warum" und "bedeutung": Telegrammstil. Stichpunktartig, ohne Füllwörter,
+Stil für "was", "warum" und "bedeutung": Telegrammstil. Keine eigenen Vorsätze wie "Ziel:" oder "Grund:",
+die Felder haben schon Überschriften. Stichpunktartig, ohne Füllwörter,
 ohne Artikel wo verzichtbar, Fakten zuerst, höchstens etwa 20 Wörter pro Feld.
 Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Universitäten und Hochschulen in BW; Frist 15.03.2027."
-"hintergrund" dagegen in kurzen, vollständigen Sätzen, für erfahrene Leser:innen (Grundbegriffe nicht erklären).
+"hintergrund" dagegen in kurzen, vollständigen Sätzen; erklärt Begriffe der jeweils anderen Ebene (EU bzw. national).
 Begriffe: Orientiere dich an der Terminologie der DFG. Schreibe immer "Universitäten und Hochschulen",
 nie nur "Universitäten" oder nur "Hochschulen" (Ausnahme: die Quelle meint ausdrücklich nur eine Gruppe).
 Nie "Uni" oder "Uni-...". Keine englischen Mischwörter wie "Gene-Tech", sondern deutsche Fachbegriffe.
@@ -519,7 +520,7 @@ JSON-Form:
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang? Nur, was die Quelle selbst als Ziel oder Grund nennt; sonst \"\".",
   "bedeutung": "Telegrammstil: Was heißt das konkret für Universitäten, Hochschulen oder Forschende (wer kann was nutzen, beantragen, muss was tun)? NUR ausfüllen, wenn die Quelle das selbst nennt. Argumente oder Begründungen des Absenders gehören NICHT hierher. Sonst \"\". Nie vermuten.",
   "belege": {{"was": "wörtliches Zitat aus Titel, Text oder Originalseite, das die Angaben in \"was\" stützt", "warum": "wörtliches Zitat für \"warum\"", "bedeutung": "wörtliches Zitat für \"bedeutung\""}},
-  "hintergrund": "0 bis 2 Sätze für ERFAHRENE Forschungsreferent:innen. Grundbegriffe der Forschungsförderung NICHT erklären (z. B. DFG, ERC, Horizon Europe, EU-Kommission, BMFTR, ZIM, Förderrichtlinie, Aktionsplan, Start-up, Rahmenprogramm, Graduiertenkolleg). Nur erklären, was auch Fachleute nicht sofort kennen (z. B. ITER, EIC Fusion Challenge, Netzwerk Biologische Sicherheit, Sicherheitsstufe S1, EP PerMed). Hat ein Hintergrund keinen echten Mehrwert, leer lassen (\"\"). KEINE Angaben zu dieser konkreten Maßnahme: keine Zielgruppen, Antragsberechtigten, Beträge, Fristen oder Daten, die nicht wörtlich in der Quelle stehen.",
+  "hintergrund": "0 bis 3 kurze Sätze (aufklappbar, wird nur bei Bedarf gelesen). Erkläre Fachbegriffe der jeweils ANDEREN Ebene, weil Leser:innen meist nur auf einer Ebene zu Hause sind: EU-Begriffe (z. B. ERC, EIC, ERA/Europäischer Forschungsraum, Widening, Partnerschaften wie EP PerMed, Horizon-Europe-Instrumente) kurz für national tätige Forschungsreferent:innen; nationale Begriffe (z. B. ZIM, IraSME, Exzellenzstrategie, Graduiertenkolleg, Projektträger, Bundesanzeiger) kurz für EU-Referent:innen. Ebenso Spezialbegriffe wie ITER oder Sicherheitsstufe S1. NICHT erklären: allgemein Bekanntes wie DFG, EU-Kommission, Ministerium, Förderrichtlinie, Start-up, Aktionsplan. Hat ein Hintergrund keinen Mehrwert, leer lassen (\"\"). KEINE Angaben zu dieser konkreten Maßnahme: keine Zielgruppen, Antragsberechtigten, Beträge, Fristen oder Daten, die nicht wörtlich in der Quelle stehen.",
   "weiterlesen": [bis zu 2 ids aus der Liste "Weiterlesen", die den Hintergrund vertiefen; keine passende: []]
 }}]}}
 
@@ -598,7 +599,7 @@ Meldungen:
 Hier sind die Meldungen der Woche als Kurzfassung. JSON-Form:
 {{"top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen; Ausschreibungen und Förderrichtlinien nur, wenn es sich um den Start eines großen, strategisch bedeutsamen neuen Programms handelt],
   "trend_punkte": [0 bis 3 Einträge der Form {{"text": "Telegrammstil, mit Pfeil für den Zusammenhang, z. B. Gesundheitsforschung → BMFTR startet zwei Richtlinien zu Therapien", "quellen": [Indizes von MINDESTENS ZWEI Meldungen, die diesen Zusammenhang zeigen]}}],
-  "trend_fazit": "1 ganzer, kurzer Satz in einfacher Sprache: Was verbindet diese Entwicklungen? Leer, wenn es keine Trendpunkte gibt."}}
+  "trend_fazit": "1 ganzer, kurzer Satz für Forschungsreferent:innen: Was folgt KONKRET aus den Trendpunkten für die Arbeit? Muss mindestens ein Programm, einen Betrag, eine Frist oder einen Fördergeber aus den Trendpunkten nennen. Beispiel: \"Zwei BMFTR-Richtlinien zur Gesundheitsforschung mit Fristen im Januar und Februar 2027: medizinische Arbeitsgruppen jetzt gezielt ansprechen.\" KEINE Allgemeinplätze wie \"setzen neue Schwerpunkte\", \"stärken die Forschung\", \"Zusammenarbeit wird wichtiger\". Leer lassen, wenn es nichts Konkretes zu sagen gibt."}}
 Ein Trendpunkt beschreibt eine Gemeinsamkeit MEHRERER Meldungen (gleiches Thema, gleiche Richtung), keine
 Wiederholung einer einzelnen Meldung. Ebenen nicht vermischen: EU, Bund, DFG und Länder nur zusammenfassen,
 wenn die Meldungen wirklich dasselbe Thema haben. Keine Folgen behaupten, die in den Meldungen nicht stehen.
@@ -796,6 +797,18 @@ def e(text):
     return html.escape(text or "")
 
 
+ALLGEMEINPLAETZE = re.compile(
+    r"(neue Schwerpunkte|stärk\w* (die )?(Forschung|Wissenschaft|Innovation)|zunehmend|gewinnt an Bedeutung|"
+    r"wird wichtiger|immer wichtiger|im Fokus|rückt in den Fokus|setzt auf|setzen auf|Zusammenarbeit)", re.I)
+
+
+def fazit_ist_konkret(fazit):
+    """Ein Fazit muss etwas Greifbares nennen: eine Zahl (Betrag, Frist, Anzahl) oder einen Eigennamen
+    wie BMFTR, ERC, ZIM. Allgemeine Floskeln ohne solchen Anker gelten als zu allgemein."""
+    anker = re.search(r"\d", fazit) or re.search(r"\b(?!EU\b)[A-ZÄÖÜ]{3,}[a-z]*\b", fazit)
+    return bool(anker) and not (ALLGEMEINPLAETZE.search(fazit) and not re.search(r"\d", fazit))
+
+
 def trend_daten(meldungen, analyse):
     """Liefert die belegten Trend-Punkte mit fortlaufend nummerierten Quellen und das Fazit.
     Quellenpflicht: Punkte ohne gültige Quelle fallen weg; ohne Punkte kein Fazit."""
@@ -815,6 +828,9 @@ def trend_daten(meldungen, analyse):
         if belege:
             punkte.append((p["text"], belege))
     fazit = (analyse.get("trend_fazit") or "").strip() if punkte else ""
+    if fazit and not fazit_ist_konkret(fazit):
+        print(f"   Fazit zu allgemein, weggelassen: {fazit}")
+        fazit = ""
     return punkte, fazit
 
 
@@ -850,7 +866,7 @@ details.hintergrund p{margin:6px 0 4px}
 .belege a{white-space:nowrap;margin-right:6px}
 ul.trend{margin:0;padding-left:1.2em}
 ul.trend li{margin:0 0 10px}
-ul.trend .belege{white-space:nowrap;margin-left:4px}
+ul.trend .belege{margin-left:4px}
 .fazit{margin:14px 0 0;padding:4px 0 4px 14px;border-left:4px solid var(--akzent)}
 .einleitung{margin:0 0 16px}
 ul.trend .belege a{margin-right:0}
@@ -989,12 +1005,20 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
                     teile.append(f'<h3 class="ebene">{EBENEN_NAMEN.get(ebene, ebene)}</h3>')
                     teile += [block(m) for m in inhalte[ebene]]
         if punkte:  # Quellenpflicht: nur belegte Punkte
+            titel_de = {x.get("index"): x.get("titel_de") for x in analyse.get("meldungen", [])}
+
+            def kurztitel(m):
+                """Kurzer, unterscheidbarer Linktext statt „Bekanntmachung des Bundes, Bekanntmachung des Bundes“."""
+                t = titel_de.get(meldungen_alle.index(m)) if m in meldungen_alle else None
+                t = (t or m["titel"]).split(" | ")[0]
+                return t if len(t) <= 60 else t[:60].rsplit(" ", 1)[0] + " …"
+
             li = "".join(
                 f'<li>{e(text)} <span class="belege">({"Quelle" if len(belege) == 1 else "Quellen"}: '
-                + ", ".join(f'<a href="{e(m["link"])}" title="{e(m["titel"])}">{e(absender(m))}</a>' for n, m in belege)
+                + ", ".join(f'<a href="{e(m["link"])}" title="{e(m["titel"])}">{e(kurztitel(m))}</a>' for n, m in belege)
                 + ")</span></li>" for text, belege in punkte)
             teile.append(f'<h2 id="trend">Trend der Woche</h2>'
-                         '<p class="meta">Was die Meldungen dieser Woche verbindet.</p>'
+                         '<p class="meta">Themen, zu denen es diese Woche mehrere Meldungen gab.</p>'
                          f'<ul class="trend">{li}</ul>'
                          + (f'<p class="fazit"><strong>Fazit:</strong> {e(fazit)}</p>' if fazit else ""))
 
@@ -1004,7 +1028,7 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
             teile.append('<p>Diese Woche gab es keine neuen Fördermaßnahmen zu deinem Profil.</p>')
         else:
             teile.append('<p class="meta">Neue Richtlinien, Bekanntmachungen und Ausschreibungen dieser Woche, '
-                         'passend zu deinem Profil. Die wichtigsten zuerst. Ein Klick auf den Titel öffnet die Ausschreibung.</p>')
+                         'passend zu deinem Profil.</p>')
             for ebene in EBENEN_REIHENFOLGE:
                 liste = massnahmen.get(ebene, [])
                 if not liste:

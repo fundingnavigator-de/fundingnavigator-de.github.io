@@ -126,14 +126,10 @@ def pruefe_hintergrund(meldungen, analyse, quelltext):
 
 
 # Grundbegriffe, die Forschungsreferent:innen kennen: Erklärsätze dazu haben keinen Mehrwert
-GRUNDBEGRIFFE = [
-    "DFG", "Deutsche Forschungsgemeinschaft", "Deutschen Forschungsgemeinschaft", "ERC", "European Research Council",
-    "Europäische Forschungsrat", "Europäischen Forschungsrat", "Horizon Europe", "Horizont Europa",
-    "EU-Kommission", "Europäische Kommission", "Kommission", "BMFTR", "Bundesministerium", "ZIM",
-    "Förderrichtlinie", "Richtlinie", "Bekanntmachung", "Aktionsplan", "Start-ups", "Start-up",
-    "Forschungsrahmenprogramm", "Rahmenprogramm", "Graduiertenkolleg", "Graduiertenkollegs",
-    "Sonderforschungsbereich", "Exzellenzstrategie", "Europäische Forschungsraum", "Europäischen Forschungsraum",
-    "Forschungsinfrastrukturen", "Senatskommission", "Senatskommissionen", "Initiative",
+GRUNDBEGRIFFE = [  # nur allgemein Bekanntes; Begriffe der EU- bzw. nationalen Ebene dürfen erklärt werden
+    "DFG", "Deutsche Forschungsgemeinschaft", "Deutschen Forschungsgemeinschaft",
+    "EU-Kommission", "Europäische Kommission", "Kommission", "BMFTR", "Bundesministerium",
+    "Förderrichtlinie", "Richtlinie", "Bekanntmachung", "Aktionsplan", "Start-ups", "Start-up", "Initiative",
 ]
 _GRUND = "|".join(sorted((re.escape(b) for b in GRUNDBEGRIFFE), key=len, reverse=True))
 ERKLAERSATZ = re.compile(
@@ -164,9 +160,19 @@ def entferne_grundwissen(analyse):
     return bericht
 
 
+VORSATZ = re.compile(r"^(?:Ziele?|Zweck|Grund|Kern|Hintergrund|Fazit|Folge|Bedeutung|Inhalt)\s*:\s*", re.I)
+
+
 def regel_korrekturen(meldungen, analyse):
     """Stufe 1. Ändert die Analyse direkt und gibt die Einträge für den Prüfbericht zurück."""
     bericht = []
+    # Eigene Vorsätze wie „Ziel:“ entfernen: Das Feld hat schon eine Überschrift („Warum wichtig:“)
+    for a in analyse.get("meldungen", []):
+        for feld in ("was", "warum", "bedeutung", "hintergrund"):
+            text = a.get(feld) or ""
+            neu = VORSATZ.sub("", text)
+            if neu != text and neu:
+                a[feld] = neu[0].upper() + neu[1:]
     for a in analyse.get("meldungen", []):
         for feld in FELDER:
             text = a.get(feld)
