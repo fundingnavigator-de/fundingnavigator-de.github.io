@@ -226,6 +226,13 @@ ANBIETER = {
         "url": "https://api.groq.com/openai/v1/chat/completions",
         "modell": "openai/gpt-oss-120b",
         "schluessel": "GROQ_API_KEY",
+        "pause": 25,   # Gratisgrenze: wenige tausend Wörter pro Minute
+    },
+    "mistral": {      # Mistral AI, Paris; Server in der EU
+        "url": "https://api.mistral.ai/v1/chat/completions",
+        "modell": "mistral-medium-latest",
+        "schluessel": "MISTRAL_API_KEY",
+        "pause": 3,    # Gratisstufe: 1 Anfrage pro Sekunde, sehr großes Volumen
     },
     "gemini": {
         "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -239,7 +246,8 @@ ANBIETER = {
     },
 }
 PORTION = int(os.environ.get("LLM_PORTION", "4"))      # Meldungen pro Anfrage
-PAUSE = int(os.environ.get("LLM_PAUSE", "25"))         # Sekunden zwischen Anfragen (Gratisgrenzen)
+_STANDARD_PAUSE = ANBIETER.get(os.environ.get("LLM_ANBIETER", "groq").strip().lower(), {}).get("pause", 25)
+PAUSE = int(os.environ.get("LLM_PAUSE", "") or _STANDARD_PAUSE)  # Sekunden zwischen Anfragen (Gratisgrenzen)
 
 
 def llm_einstellungen():
@@ -381,11 +389,14 @@ JSON-Form:
   "titel_de": "Titel auf Deutsch, sachlich, höchstens 15 Wörter; bei deutschem Titel diesen kürzen oder übernehmen",
   "was": "Telegrammstil, nur Fakten, die NICHT schon im Titel stehen: wer genau, wie viel Geld, Laufzeit, Fristen, wer antragsberechtigt ist, was konkret geplant ist. Den Titel nicht umformulieren. Gibt der Text keine zusätzlichen Fakten her, leerer Text \"\".",
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang? Nur, was die Quelle selbst als Ziel oder Grund nennt; sonst \"\".",
-  "bedeutung": "Telegrammstil: Was heißt das für Universitäten und Hochschulen? NUR ausfüllen, wenn die Quelle selbst Folgen, Zielgruppen, Antragsberechtigte oder Beteiligungsmöglichkeiten nennt. Sonst \"\". Nie vermuten.",
+  "bedeutung": "Telegrammstil: Was heißt das konkret für Universitäten, Hochschulen oder Forschende (wer kann was nutzen, beantragen, muss was tun)? NUR ausfüllen, wenn die Quelle das selbst nennt. Argumente oder Begründungen des Absenders gehören NICHT hierher. Sonst \"\". Nie vermuten.",
   "belege": {{"was": "wörtliches Zitat aus Titel, Text oder Originalseite, das die Angaben in \"was\" stützt", "warum": "wörtliches Zitat für \"warum\"", "bedeutung": "wörtliches Zitat für \"bedeutung\""}},
-  "hintergrund": "2-3 Sätze Hintergrund für neue Kolleginnen und Kollegen",
+  "hintergrund": "2-3 Sätze, die Begriffe und Zusammenhänge allgemein erklären (z. B. was ist ein Graduiertenkolleg, was ist Horizon Europe). KEINE Angaben zu dieser konkreten Maßnahme: keine Zielgruppen, Antragsberechtigten, Beträge, Fristen oder Daten, die nicht wörtlich in der Quelle stehen.",
   "weiterlesen": [bis zu 2 ids aus der Liste "Weiterlesen", die den Hintergrund vertiefen; keine passende: []]
 }}]}}
+
+SPRACHE: Alle Felder außer "belege" immer auf Deutsch, auch bei englischen Quellen ("titel_de" ist
+die deutsche Übersetzung des Titels). Nur die Zitate in "belege" bleiben in der Originalsprache.
 
 BELEGPFLICHT: Zu "was", "warum" und "bedeutung" gehört je ein Zitat in "belege": ein zusammenhängender
 Satzteil von mindestens 5 Wörtern, Zeichen für Zeichen aus der Quelle kopiert, in der Originalsprache
@@ -424,6 +435,11 @@ Meldungen:
                 raise RuntimeError(f"Antwort ohne zuordenbare Meldungen: {json.dumps(antwort, ensure_ascii=False)[:300]}")
             ergebnisse += brauchbar
             print(f"   Meldungen {teil[0][0] + 1}-{teil[-1][0] + 1} eingeordnet ({len(brauchbar)} zugeordnet)")
+            gefunden = {x["index"] for x in brauchbar}
+            fehlend = [(i, m) for i, m in teil if i not in gefunden]
+            if fehlend:  # von der KI ausgelassen: einzeln noch einmal fragen
+                print(f"   ! {len(fehlend)} Meldung(en) ausgelassen, frage einzeln nach")
+                warteschlange[:0] = [[x] for x in fehlend]
         except Exception as fehler:
             if len(teil) > 1:
                 mitte = len(teil) // 2
@@ -451,9 +467,12 @@ Meldungen:
 
 Hier sind die Meldungen der Woche als Kurzfassung. JSON-Form:
 {{"top": [bis zu 3 Indizes der strategisch wichtigsten Meldungen; Ausschreibungen und Förderrichtlinien nur, wenn es sich um den Start eines großen, strategisch bedeutsamen neuen Programms handelt],
-  "trend_punkte": [2 bis 4 Einträge der Form {{"text": "Telegrammstil, mit Pfeil für den Zusammenhang, z. B. ERA-Gesetz → weniger Fragmentierung, mehr Talente für Europa", "quellen": [Indizes der Meldungen, die diesen Punkt belegen]}}],
-  "trend_fazit": "1 ganzer, kurzer Satz in einfacher Sprache: Was verbindet diese Entwicklungen?"}}
-Nur Punkte, die die Meldungen belegen. Inhaltliche Meldungen haben Vorrang vor einzelnen Ausschreibungen.
+  "trend_punkte": [0 bis 3 Einträge der Form {{"text": "Telegrammstil, mit Pfeil für den Zusammenhang, z. B. Gesundheitsforschung → BMFTR startet zwei Richtlinien zu Therapien", "quellen": [Indizes von MINDESTENS ZWEI Meldungen, die diesen Zusammenhang zeigen]}}],
+  "trend_fazit": "1 ganzer, kurzer Satz in einfacher Sprache: Was verbindet diese Entwicklungen? Leer, wenn es keine Trendpunkte gibt."}}
+Ein Trendpunkt beschreibt eine Gemeinsamkeit MEHRERER Meldungen (gleiches Thema, gleiche Richtung), keine
+Wiederholung einer einzelnen Meldung. Ebenen nicht vermischen: EU, Bund, DFG und Länder nur zusammenfassen,
+wenn die Meldungen wirklich dasselbe Thema haben. Keine Folgen behaupten, die in den Meldungen nicht stehen.
+Gibt es keine echte Gemeinsamkeit, dann "trend_punkte": [] und "trend_fazit": "".
 
 {kurz}"""
         try:
@@ -461,7 +480,16 @@ Nur Punkte, die die Meldungen belegen. Inhaltliche Meldungen haben Vorrang vor e
         except Exception as fehler:  # ohne Trend weitermachen, statt alles zu verlieren
             print(f"   ! Trend der Woche nicht erstellt: {fehler}")
             fehlgeschlagen.append((None, f"Trend der Woche: {str(fehler)[:300]}"))
+    gesamt["top"] = [i for i in (lies_index(x) for x in gesamt.get("top") or []) if i is not None]
 
+    gueltig = {t["id"] for t in themen}
+    for x in ergebnisse:
+        m = meldungen[x["index"]]
+        # nur bekannte Themen; sonst das Standardthema der Quelle, damit keine Meldung durchs Raster fällt
+        x["themen"] = [t for t in (x.get("themen") or []) if t in gueltig] or [m["standard_thema"]]
+        # amtliche Ausschreibungen und Richtlinien sind für Forschungsreferent:innen immer relevant
+        if m["standard_art"] == "foerdermassnahme":
+            x["relevant"] = True
     return {**gesamt, "meldungen": ergebnisse, "ki_fehler": fehlgeschlagen}
 
 
@@ -646,8 +674,12 @@ def trend_daten(meldungen, analyse):
         if not isinstance(p, dict) or not p.get("text"):
             continue
         belege = []
-        for i in p.get("quellen", []):
-            if isinstance(i, int) and 0 <= i < len(meldungen):
+        quellen = [lies_index(i) for i in p.get("quellen", []) or []]
+        quellen = list(dict.fromkeys(i for i in quellen if i is not None))
+        if len(quellen) < 2:  # ein Trend verbindet mehrere Meldungen; eine allein ist kein Trend
+            continue
+        for i in quellen:
+            if 0 <= i < len(meldungen):
                 nummer.setdefault(i, len(nummer) + 1)
                 belege.append((nummer[i], meldungen[i]))
         if belege:
@@ -711,9 +743,24 @@ def ist_massnahme(m):
     return (m.get("art") or m.get("standard_art")) == "foerdermassnahme"
 
 
+KURZNAMEN = {
+    "deutsche forschungsgemeinschaft": "DFG",
+    "european commission": "EU-Kommission", "europäische kommission": "EU-Kommission", "eu commission": "EU-Kommission",
+    "bundesministerium für forschung, technologie und raumfahrt": "BMFTR",
+    "bundesumweltministerium": "BMUKN",
+    "bundesministerium für umwelt, klimaschutz, naturschutz und nukleare sicherheit": "BMUKN",
+    "hochschulrektorenkonferenz": "HRK", "wissenschaftsrat": "Wissenschaftsrat",
+}
+
+
 def absender(m):
-    """Wer fördert oder entscheidet: lieber der Fördergeber als der Name des Feeds."""
-    return (m.get("foerdergeber") or "").strip() or m.get("kurzname") or m["quelle"]
+    """Wer fördert oder entscheidet: lieber der Fördergeber als der Name des Feeds.
+    Immer in derselben Kurzform, z. B. "DFG" statt "Deutsche Forschungsgemeinschaft (DFG)"."""
+    name = (m.get("foerdergeber") or "").strip() or m.get("kurzname") or m["quelle"]
+    klammer = re.search(r"\(([A-ZÄÖÜ][A-Za-zÄÖÜäöü-]{1,12})\)\s*$", name)
+    if klammer:
+        return klammer.group(1)
+    return KURZNAMEN.get(name.lower(), name)
 
 
 def sortiere_massnahmen(liste, profil):
@@ -764,7 +811,7 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
 
     def zeile(m):
         frist = f' · <strong>Frist {e(m["frist"])}</strong>' if m.get("frist") else ""
-        return (f'<li><a href="{e(m["link"])}">{e(m["titel"])}</a>'
+        return (f'<li><a href="{e(m["link"])}" title="Originalmeldung öffnen: {e(m["titel"])}">{e(m.get("titel_de") or m["titel"])}</a>'
                 f'<br><span class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}{frist}</span></li>')
 
     heute = datetime.now()
@@ -774,10 +821,7 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
         filter_teile.append(f'Bundesland: {profil["bundesland"]}')
     filter_teile.append(f'Themen: {", ".join(themen_titel.get(t, t) for t in profil.get("themen", []))}')
     teile = [f'<h1>Wochenüberblick Forschungsförderung</h1>'
-             f'<p class="meta">Kalenderwoche {kw} · Meldungen vom {von} bis {bis}</p>'
-             '<p class="einleitung">Was diese Woche in der Forschungs- und Förderpolitik passiert ist, '
-             f'kurz zusammengefasst und eingeordnet. Ausgewählt für das Profil „{e(profil["name"])}“ '
-             '<a href="#profil">(was heißt das?)</a>.</p>']
+             f'<p class="meta">Kalenderwoche {kw} · Meldungen vom {von} bis {bis}</p>']
 
     if not auswahl:
         teile.append("<p>Diese Woche gab es zu deinen Themen keine neuen Meldungen.</p>")
@@ -787,23 +831,29 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
         n_mass = sum(len(v) for v in massnahmen.values())
         def anzahl(n, eins, mehr):
             return f"{n} {eins if n == 1 else mehr}"
+        n_top = len(top)
+        n_weitere = n_inhalt - n_top
         verzeichnis = []
-        if n_inhalt:
-            verzeichnis.append(f'<a href="#entwicklungen">{anzahl(n_inhalt, "Entwicklung", "Entwicklungen")}</a>')
+        if n_top:
+            verzeichnis.append(f'<a href="#entwicklungen">Die wichtigsten Entwicklungen ({n_top})</a>')
+        if n_weitere:
+            verzeichnis.append(f'<a href="#weitere">Weitere Meldungen ({n_weitere})</a>')
         if punkte:
             verzeichnis.append('<a href="#trend">Trend der Woche</a>')
-        verzeichnis.append(f'<a href="#massnahmen">{anzahl(n_mass, "neue Fördermaßnahme", "neue Fördermaßnahmen")}</a>')
+        verzeichnis.append(f'<a href="#massnahmen">Neue Fördermaßnahmen ({n_mass})</a>')
         teile.append('<nav class="inhalt" aria-label="Inhalt"><strong>Auf dieser Seite:</strong> '
                      + " · ".join(verzeichnis) + "</nav>")
-        teile.append('<span id="entwicklungen"></span>')
+
         # Teil 1: strategisches Bild
         if top:
-            teile.append('<h2>Die wichtigsten Entwicklungen</h2>')
+            teile.append('<h2 id="entwicklungen">Die wichtigsten Entwicklungen</h2>')
             teile += [block(m) for m in top]
-        for ebene in EBENEN_REIHENFOLGE:
-            if inhalte.get(ebene):
-                teile.append(f'<h2>{EBENEN_NAMEN.get(ebene, ebene)}</h2>')
-                teile += [block(m) for m in inhalte[ebene]]
+        if n_weitere:
+            teile.append('<h2 id="weitere">Weitere Meldungen</h2>')
+            for ebene in EBENEN_REIHENFOLGE:
+                if inhalte.get(ebene):
+                    teile.append(f'<h3 class="ebene">{EBENEN_NAMEN.get(ebene, ebene)}</h3>')
+                    teile += [block(m) for m in inhalte[ebene]]
         if punkte:  # Quellenpflicht: nur belegte Punkte
             li = "".join(
                 f'<li>{e(text)} <span class="belege">({"Quelle" if len(belege) == 1 else "Quellen"}: '
@@ -832,12 +882,7 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
                     teile.append(f'<details><summary>Weitere {len(rest)} anzeigen</summary>'
                                  '<ul class="liste">' + "".join(zeile(m) for m in rest) + "</ul></details>")
 
-    teile.append('<footer>So entsteht dieser Überblick: Eine KI fasst öffentliche Meldungen zusammen und prüft '
-                 'ihre Texte danach noch einmal gegen die Quellen. Vor der Veröffentlichung gibt ein Mensch ihn frei. '
-                 'Fehler sind trotzdem möglich. Für Entscheidungen bitte immer die Originalquelle lesen: '
-                 'Ein Klick auf eine Überschrift öffnet sie.'
-                 f'<p id="profil"><strong>Profil „{e(profil["name"])}“:</strong> Dieser Überblick zeigt nur Meldungen zu '
-                 f'{e(" · ".join(filter_teile))}.</p></footer>')
+    teile.append('<footer>KI-gestützt erstellt. Maßgeblich ist die Originalquelle.</footer>')
     return ('<!doctype html><html lang="de"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">'
@@ -901,6 +946,49 @@ def sende_telegram(token, chat_id, zeilen):
 # Hauptprogramm
 # ---------------------------------------------------------------------------
 
+EN_WOERTER = {"the", "and", "of", "to", "for", "is", "are", "with", "which", "from", "will", "by", "on",
+              "its", "has", "have", "be", "this", "that", "into", "new", "first", "could", "their", "more"}
+DE_WOERTER = {"der", "die", "das", "und", "für", "mit", "von", "zu", "ist", "sind", "im", "den", "dem",
+              "ein", "eine", "auf", "bei", "als", "des", "nicht", "wird", "werden", "zur", "zum"}
+
+
+def ist_englisch(text):
+    woerter = re.findall(r"[a-zäöüß]+", (text or "").lower())
+    en = sum(w in EN_WOERTER for w in woerter) + sum(w.endswith("ing") and len(w) > 5 for w in woerter)
+    de = sum(w in DE_WOERTER for w in woerter)
+    return (en >= 2 and en > de) or (en >= 1 and de == 0 and len(woerter) >= 3)
+
+
+def uebersetze_englisches(analyse, einstellungen):
+    """Felder, die die KI versehentlich englisch geschrieben hat, in einem Schritt übersetzen lassen."""
+    felder = ["titel_de", "was", "warum", "bedeutung", "hintergrund"]
+    auftraege = [(a["index"], f, a[f]) for a in analyse.get("meldungen", [])
+                 if isinstance(a.get("index"), int) for f in felder if a.get(f) and ist_englisch(a[f])]
+    if not auftraege:
+        return []
+    liste = "\n".join(f'{{"index": {i}, "feld": "{f}", "text": {json.dumps(t, ensure_ascii=False)}}}' for i, f, t in auftraege)
+    prompt = f"""Übersetze die folgenden Texte ins Deutsche. Stil und Länge beibehalten (Telegrammstil bleibt
+Telegrammstil, Überschriften bleiben kurz). Nichts hinzufügen, nichts weglassen. Eigennamen von Programmen
+(z. B. Horizon Europe, Choose Europe for Science, Widening) bleiben unverändert.
+Antworte nur mit JSON: {{"uebersetzungen": [{{"index": <Nummer>, "feld": "<feld>", "text": "<deutscher Text>"}}]}}
+
+{liste}"""
+    bericht = []
+    try:
+        ergebnis = liste_aus_antwort(frage_llm(einstellungen, prompt), "uebersetzungen")
+    except Exception as fehler:
+        print(f"   ! Übersetzung fehlgeschlagen: {fehler}")
+        return [(None, "prüfung", "fehler", f"Übersetzung ins Deutsche fehlgeschlagen: {fehler}")]
+    nach_index = {a["index"]: a for a in analyse["meldungen"] if isinstance(a.get("index"), int)}
+    for u in ergebnis:
+        a = nach_index.get(lies_index(u.get("index")) if isinstance(u, dict) else None)
+        if a and u.get("feld") in felder and u.get("text"):
+            a[u["feld"]] = u["text"]
+            bericht.append((a["index"], u["feld"], "korrigiert", "Ins Deutsche übersetzt"))
+    print(f"   {len(bericht)} englische Texte ins Deutsche übersetzt")
+    return bericht
+
+
 def kandidaten_weiterlesen(meldungen, analyse):
     """Wo die KI keinen Link gewählt hat, Kandidaten über Stichworte vorschlagen.
     Ob sie passen, entscheidet danach der Prüfdurchgang."""
@@ -908,6 +996,7 @@ def kandidaten_weiterlesen(meldungen, analyse):
         i = a.get("index")
         if not isinstance(i, int) or not 0 <= i < len(meldungen):
             continue
+        a["weiterlesen"] = [w for w in (a.get("weiterlesen") or []) if w in {x["id"] for x in WEITERLESEN}]
         if not a.get("weiterlesen"):
             probe = {**meldungen[i], **{k: v for k, v in a.items() if k != "weiterlesen"}}
             a["weiterlesen"] = [w["id"] for w in weiterlesen_fuer(probe)]
@@ -973,9 +1062,12 @@ def main():
             bericht.append((i, "KI", "fehler", f"Nur einfache Einordnung (nur Titel). Grund: {grund}"))
         kandidaten_weiterlesen(meldungen, analyse)
         bericht += pruefung.pruefe_belege(meldungen, analyse, quelltext)  # Zitat muss wörtlich in der Quelle stehen
+        bericht += pruefung.pruefe_hintergrund(meldungen, analyse, quelltext)  # keine erfundenen Zahlen/Zielgruppen
         bericht += pruefung.regel_korrekturen(meldungen, analyse)
         time.sleep(PAUSE)
         bericht += pruefung.ki_pruefung(meldungen, analyse, einstellungen, frage_llm, WEITERLESEN, pause=PAUSE)
+        time.sleep(PAUSE)
+        bericht += uebersetze_englisches(analyse, einstellungen)
         bericht += pruefung.regel_korrekturen(meldungen, analyse)  # auch die Korrekturen der Prüfung nachprüfen
     print(f"   {len(bericht)} Einträge im Prüfbericht")
 
