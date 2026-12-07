@@ -6,8 +6,9 @@ Prüfbericht angesehen hat. Erst dann
   - landen die Seiten im Ordner "wochenueberblick" der Webseite (GitHub Pages),
   - gehen Telegram-Nachrichten raus (falls Bot und Chat-IDs eingerichtet sind).
 
-Feld "Sätze streichen" (Umgebungsvariable STREICHEN, z. B. "1, 3"): Diese Satz-Nummern aus dem
-Prüfbericht werden gelöscht und die Entwürfe neu erzeugt, bevor sie veröffentlicht werden.
+Unsichere Sätze sind im Entwurf schon vorsichtshalber gestrichen. Feld "Sätze behalten"
+(Umgebungsvariable BEHALTEN, z. B. "1, 3"): Diese Satz-Nummern aus dem Prüfbericht werden wieder
+aufgenommen und die Entwürfe neu erzeugt, bevor sie veröffentlicht werden.
 """
 
 import json
@@ -33,18 +34,19 @@ def melde(text):
     RUECKMELDUNG.append(text)
 
 
-def streiche_saetze(eingabe):
+def behalte_saetze(eingabe):
+    """Holt vorsichtshalber gestrichene Sätze zurück, deren Nummer im Feld „Sätze behalten“ steht."""
     nummern = {int(n) for n in re.findall(r"\d+", eingabe or "")}
     if not nummern:
-        melde("- Keine Sätze gestrichen.")
+        melde("- Vorsichtshalber gestrichene Sätze bleiben gestrichen.")
         return
     punkte = json.loads((ENTWURF / "pruefpunkte.json").read_text(encoding="utf-8"))
     daten = json.loads((ENTWURF / "analyse.json").read_text(encoding="utf-8"))
     nach_index = {a.get("index"): a for a in daten["analyse"]["meldungen"]}
     for p in punkte:
         if p["nr"] in nummern and p["index"] in nach_index:
-            nach_index[p["index"]][p["feld"]] = ""
-            melde(f"- Satz Nr. {p['nr']} gestrichen: „{p['satz']}“")
+            nach_index[p["index"]][p["feld"]] = p["satz"]
+            melde(f"- Satz Nr. {p['nr']} wieder aufgenommen: „{p['satz']}“")
             nummern.discard(p["nr"])
     for n in sorted(nummern):
         melde(f"- ⚠️ Satz Nr. {n} gibt es im Prüfbericht nicht. Diese Nummer wurde ignoriert.")
@@ -52,7 +54,7 @@ def streiche_saetze(eingabe):
 
 
 def main():
-    streiche_saetze(os.environ.get("STREICHEN", ""))
+    behalte_saetze(os.environ.get("BEHALTEN", ""))
     seiten = sorted(ENTWURF.glob("wochenueberblick_*.html"))
     if not seiten:
         print("! Kein Entwurf gefunden. Erst den Ablauf 'Wochen-Digest' laufen lassen.")
