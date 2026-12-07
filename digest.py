@@ -30,7 +30,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import feedparser
@@ -574,7 +574,10 @@ a:focus{outline:3px solid var(--akzent);outline-offset:2px}
 ul.trend{margin:0;padding-left:1.2em}
 ul.trend li{margin:0 0 10px}
 ul.trend .belege{white-space:nowrap;margin-left:4px}
-.fazit{margin:14px -16px 0;padding:12px 16px;background:var(--kasten);border-radius:8px;max-width:none}
+.fazit{margin:14px 0 0;padding:4px 0 4px 14px;border-left:4px solid var(--akzent)}
+.einleitung{margin:0 0 16px}
+ul.trend .belege a{margin-right:0}
+nav.inhalt{background:var(--kasten);border-radius:8px;padding:10px 16px;margin:0 -16px 8px;font-size:1rem}
 h2.massnahmen{margin-top:56px;border-bottom-style:double;border-bottom-width:5px}
 h3.ebene{margin:24px 0 8px}
 ul.liste{margin:0;padding-left:1.2em}
@@ -628,7 +631,7 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
     def block(m):
         themen = ", ".join(themen_titel.get(t, t) for t in m.get("themen", []))
         titel = m.get("titel_de") or m["titel"]
-        teile = [f'<article><h3><a href="{e(m["link"])}" title="{e(m["titel"])}">{e(titel)}</a></h3>'
+        teile = [f'<article><h3><a href="{e(m["link"])}" title="Originalmeldung öffnen: {e(m["titel"])}">{e(titel)}</a></h3>'
                  f'<p class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}'
                  f'{" · " + e(themen) if themen else ""}'
                  f'{" · <strong>Frist " + e(m["frist"]) + "</strong>" if m.get("frist") else ""}</p>']
@@ -650,12 +653,35 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
         return (f'<li><a href="{e(m["link"])}">{e(m["titel"])}</a>'
                 f'<br><span class="quelle">{e(absender(m))}{" · " + m["datum"] if m["datum"] else ""}{frist}</span></li>')
 
+    heute = datetime.now()
+    von, bis = (heute - timedelta(days=TAGE)).strftime("%d.%m."), (heute - timedelta(days=1)).strftime("%d.%m.%Y")
+    filter_teile = [f'Ebenen: {", ".join(EBENEN_NAMEN.get(x, x) for x in profil.get("ebenen", EBENEN_REIHENFOLGE))}']
+    if profil.get("bundesland"):
+        filter_teile.append(f'Bundesland: {profil["bundesland"]}')
+    filter_teile.append(f'Themen: {", ".join(themen_titel.get(t, t) for t in profil.get("themen", []))}')
     teile = [f'<h1>Wochenüberblick Forschungsförderung</h1>'
-             f'<p class="meta">Kalenderwoche {kw} · Profil: {e(profil["name"])}</p>']
+             f'<p class="meta">Kalenderwoche {kw} · Meldungen vom {von} bis {bis}</p>'
+             '<p class="einleitung">Was diese Woche in der Forschungs- und Förderpolitik passiert ist, '
+             f'kurz zusammengefasst und eingeordnet. Ausgewählt für das Profil „{e(profil["name"])}“ '
+             '<a href="#profil">(was heißt das?)</a>.</p>']
 
     if not auswahl:
         teile.append("<p>Diese Woche gab es zu deinen Themen keine neuen Meldungen.</p>")
     else:
+        punkte, fazit = trend_daten(meldungen_alle, analyse)
+        n_inhalt = len(top) + sum(len(v) for v in inhalte.values())
+        n_mass = sum(len(v) for v in massnahmen.values())
+        def anzahl(n, eins, mehr):
+            return f"{n} {eins if n == 1 else mehr}"
+        verzeichnis = []
+        if n_inhalt:
+            verzeichnis.append(f'<a href="#entwicklungen">{anzahl(n_inhalt, "Entwicklung", "Entwicklungen")}</a>')
+        if punkte:
+            verzeichnis.append('<a href="#trend">Trend der Woche</a>')
+        verzeichnis.append(f'<a href="#massnahmen">{anzahl(n_mass, "neue Fördermaßnahme", "neue Fördermaßnahmen")}</a>')
+        teile.append('<nav class="inhalt" aria-label="Inhalt"><strong>Auf dieser Seite:</strong> '
+                     + " · ".join(verzeichnis) + "</nav>")
+        teile.append('<span id="entwicklungen"></span>')
         # Teil 1: strategisches Bild
         if top:
             teile.append('<h2>Die wichtigsten Entwicklungen</h2>')
@@ -664,20 +690,23 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
             if inhalte.get(ebene):
                 teile.append(f'<h2>{EBENEN_NAMEN.get(ebene, ebene)}</h2>')
                 teile += [block(m) for m in inhalte[ebene]]
-        punkte, fazit = trend_daten(meldungen_alle, analyse)
         if punkte:  # Quellenpflicht: nur belegte Punkte
             li = "".join(
-                f'<li>{e(text)} <span class="belege">'
-                + " ".join(f'<a href="{e(m["link"])}" aria-label="Quelle {n}: {e(m["titel"])}">[{n}]</a>' for n, m in belege)
-                + "</span></li>" for text, belege in punkte)
-            teile.append(f'<h2>Trend der Woche</h2><ul class="trend">{li}</ul>'
+                f'<li>{e(text)} <span class="belege">({"Quelle" if len(belege) == 1 else "Quellen"}: '
+                + ", ".join(f'<a href="{e(m["link"])}" title="{e(m["titel"])}">{e(absender(m))}</a>' for n, m in belege)
+                + ")</span></li>" for text, belege in punkte)
+            teile.append(f'<h2 id="trend">Trend der Woche</h2>'
+                         '<p class="meta">Was die Meldungen dieser Woche verbindet.</p>'
+                         f'<ul class="trend">{li}</ul>'
                          + (f'<p class="fazit"><strong>Fazit:</strong> {e(fazit)}</p>' if fazit else ""))
 
         # Teil 2: neue Fördermaßnahmen als kompakte Liste
-        if any(massnahmen.values()):
-            teile.append('<h2 class="massnahmen">Neue Fördermaßnahmen</h2>'
-                         '<p class="meta">Neue Richtlinien, Bekanntmachungen und Ausschreibungen dieser Woche, '
-                         'passend zu deinem Profil. Die wichtigsten zuerst.</p>')
+        teile.append('<h2 class="massnahmen" id="massnahmen">Neue Fördermaßnahmen</h2>')
+        if not any(massnahmen.values()):
+            teile.append('<p>Diese Woche gab es keine neuen Fördermaßnahmen zu deinem Profil.</p>')
+        else:
+            teile.append('<p class="meta">Neue Richtlinien, Bekanntmachungen und Ausschreibungen dieser Woche, '
+                         'passend zu deinem Profil. Die wichtigsten zuerst. Ein Klick auf den Titel öffnet die Ausschreibung.</p>')
             for ebene in EBENEN_REIHENFOLGE:
                 liste = massnahmen.get(ebene, [])
                 if not liste:
@@ -689,8 +718,12 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
                     teile.append(f'<details><summary>Weitere {len(rest)} anzeigen</summary>'
                                  '<ul class="liste">' + "".join(zeile(m) for m in rest) + "</ul></details>")
 
-    teile.append('<footer>Zusammenfassungen automatisch erstellt. '
-                 'Für Entscheidungen bitte immer die verlinkte Originalquelle prüfen.</footer>')
+    teile.append('<footer>So entsteht dieser Überblick: Eine KI fasst öffentliche Meldungen zusammen und prüft '
+                 'ihre Texte danach noch einmal gegen die Quellen. Vor der Veröffentlichung gibt ein Mensch ihn frei. '
+                 'Fehler sind trotzdem möglich. Für Entscheidungen bitte immer die Originalquelle lesen: '
+                 'Ein Klick auf eine Überschrift öffnet sie.'
+                 f'<p id="profil"><strong>Profil „{e(profil["name"])}“:</strong> Dieser Überblick zeigt nur Meldungen zu '
+                 f'{e(" · ".join(filter_teile))}.</p></footer>')
     return ('<!doctype html><html lang="de"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">'
@@ -766,6 +799,24 @@ def kandidaten_weiterlesen(meldungen, analyse):
             a["weiterlesen"] = [w["id"] for w in weiterlesen_fuer(probe)]
 
 
+def erstelle_entwuerfe(meldungen, analyse, kw):
+    """Schreibt pro Profil den Wochenüberblick (HTML) und die Telegram-Fassung (JSON) nach ausgabe/.
+    Wird auch beim Veröffentlichen aufgerufen, wenn dort Sätze gestrichen wurden."""
+    themen = lade_json("themen.json")["themen"]
+    profile = lade_json("profile.json")["profile"]
+    themen_titel = {t["id"]: t["titel"] for t in themen}
+    AUSGABE.mkdir(exist_ok=True)
+    for profil in profile:
+        auswahl = auswahl_fuer_profil(meldungen, analyse, profil)
+        kurz = "".join(c if c.isalnum() else "_" for c in profil["name"])
+        (AUSGABE / f"wochenueberblick_{kurz}.html").write_text(
+            baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen), encoding="utf-8")
+        with open(AUSGABE / f"telegram_{kurz}.json", "w", encoding="utf-8") as f:
+            json.dump({"chat_id": str(profil.get("telegram_chat_id", "")).strip(),
+                       "zeilen": baue_telegram(profil, auswahl, analyse, kw, meldungen)}, f, ensure_ascii=False)
+        print(f"   {profil['name']}: {len(auswahl)} Meldungen")
+
+
 def main():
     import pruefung
 
@@ -814,19 +865,13 @@ def main():
 
     AUSGABE.mkdir(exist_ok=True)
     with open(AUSGABE / "analyse.json", "w", encoding="utf-8") as f:
-        json.dump({"meldungen": meldungen, "analyse": analyse}, f, ensure_ascii=False, indent=2)
-    pruefung.schreibe_bericht(AUSGABE / "pruefbericht.html", meldungen, bericht, kw)
+        json.dump({"kw": kw, "meldungen": meldungen, "analyse": analyse}, f, ensure_ascii=False, indent=2)
+    pruefpunkte = pruefung.schreibe_bericht(AUSGABE / "pruefbericht.html", meldungen, bericht, kw, analyse)
+    with open(AUSGABE / "pruefpunkte.json", "w", encoding="utf-8") as f:
+        json.dump(pruefpunkte, f, ensure_ascii=False, indent=2)
 
     print("4. Entwürfe erstellen (Versand erst nach Freigabe)")
-    for profil in profile:
-        auswahl = auswahl_fuer_profil(meldungen, analyse, profil)
-        kurz = "".join(c if c.isalnum() else "_" for c in profil["name"])
-        (AUSGABE / f"wochenueberblick_{kurz}.html").write_text(
-            baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen), encoding="utf-8")
-        with open(AUSGABE / f"telegram_{kurz}.json", "w", encoding="utf-8") as f:
-            json.dump({"chat_id": str(profil.get("telegram_chat_id", "")).strip(),
-                       "zeilen": baue_telegram(profil, auswahl, analyse, kw, meldungen)}, f, ensure_ascii=False)
-        print(f"   {profil['name']}: {len(auswahl)} Meldungen")
+    erstelle_entwuerfe(meldungen, analyse, kw)
     return 0
 
 

@@ -12,6 +12,7 @@ Drei Stufen:
 """
 
 import html
+import os
 import re
 import time
 
@@ -19,11 +20,11 @@ FELDER = ["titel_de", "was", "warum", "bedeutung", "hintergrund"]
 
 # (Muster, Ersatz, Erklärung) – feste Korrekturen
 ERSETZUNGEN = [
-    (r"\bUni-Forschende\b", "Forschende an Universitäten und Hochschulen", "„Uni-Forschende“ ersetzt"),
-    (r"\bUni-Partner\b", "Partner an Universitäten und Hochschulen", "„Uni-Partner“ ersetzt"),
-    (r"\bUnis\b", "Universitäten und Hochschulen", "„Unis“ ersetzt"),
-    (r"\bUni\b", "Universität", "„Uni“ ersetzt"),
-    (r"\bGene-Tech\b", "Gentechnik", "„Gene-Tech“ ersetzt"),
+    (r"\bUni-Forschende\b", "Forschende an Universitäten und Hochschulen", "„Uni-Forschende“ durch „Forschende an Universitäten und Hochschulen“ ersetzt"),
+    (r"\bUni-Partner\b", "Partner an Universitäten und Hochschulen", "„Uni-Partner“ durch „Partner an Universitäten und Hochschulen“ ersetzt"),
+    (r"\bUnis\b", "Universitäten und Hochschulen", "„Unis“ durch „Universitäten und Hochschulen“ ersetzt"),
+    (r"\bUni\b", "Universität", "„Uni“ durch „Universität“ ersetzt"),
+    (r"\bGene-Tech\b", "Gentechnik", "„Gene-Tech“ durch „Gentechnik“ ersetzt"),
     # "Universitäten" ohne "und Hochschulen" direkt dahinter
     (r"\bUniversitäten\b(?! und Hochschulen)(?!\s*,\s*Hochschulen)", "Universitäten und Hochschulen",
      "„Universitäten“ zu „Universitäten und Hochschulen“ ergänzt"),
@@ -84,10 +85,17 @@ def ki_pruefung(meldungen, analyse, einstellungen, frage_llm, weiterlesen, porti
         prompt = f"""Du bist Faktenprüfer für einen Wochenüberblick zur Forschungsförderung.
 Prüfe jede Zusammenfassung streng gegen ihre Quelle (nur Titel und Text der Quelle zählen).
 
-Regeln:
-- Aussagen, die die Quelle nicht hergibt, streichen oder so korrigieren, dass sie belegt sind.
-  Das gilt besonders für behauptete Folgen ("profitieren", "zusätzliche Mittel", "können mitwirken").
-- Allgemeines Hintergrundwissen im Feld "hintergrund" ist erlaubt, wenn es sicher stimmt.
+Die Quelle ist oft nur ein kurzer Anrisstext. Prüfe deshalb je Feld unterschiedlich streng:
+- "titel_de" und "was": streng. Nur Fakten aus der Quelle (Zahlen, Fristen, wer antragsberechtigt ist,
+  Laufzeit). Nicht belegte Fakten streichen.
+- "bedeutung": Konkrete Folgen nur, wenn die Quelle sie nennt (z. B. "zusätzliche Mittel",
+  "profitieren", "können teilnehmen", "antragsberechtigt"). Sonst NICHT leer lassen, sondern vorsichtig
+  umformulieren: "Auswirkungen noch offen; beobachten, ob ..." oder "Relevant für ..., falls ...".
+- "warum": Einordnung in den größeren Zusammenhang ist erwünscht. Behalten, wenn sie allgemein
+  bekannt und sachlich richtig ist (z. B. Ziel eines EU-Programms). Nur Falsches oder erfundene
+  Zahlen streichen oder korrigieren.
+- "hintergrund": Allgemeinwissen für Neulinge ist ausdrücklich erwünscht. Nur streichen oder
+  korrigieren, was sachlich falsch ist oder der Quelle widerspricht.
 - Stil und Länge beibehalten. Immer "Universitäten und Hochschulen", nie "Uni".
 - Mehr-dazu-Links: nur behalten, wenn die verlinkte Seite genau das Thema der Meldung vertieft.
   Eine allgemeine Übersichtsseite zu einer Meldung über ein Einzelthema ist NICHT passend.
@@ -133,26 +141,156 @@ Nur Felder in "korrekturen" aufnehmen, die sich ändern.
     return bericht
 
 
-def schreibe_bericht(pfad, meldungen, bericht, kw):
-    """Stufe 3. Prüfbericht als HTML-Seite."""
+ABSCHNITT = {"titel_de": "Überschrift", "was": "Was", "warum": "Warum wichtig", "bedeutung": "Für die Praxis",
+             "hintergrund": "Hintergrund", "trend": "Trend der Woche"}
+# Für jede Warnung eine einfache Ja/Nein-Frage an die prüfende Person
+PRUEFFRAGEN = {
+    WARNUNGEN[0][1]: "Meint die Quelle hier wirklich nur Hochschulen, ohne Universitäten?",
+    WARNUNGEN[1][1]: "Steht diese Folge so in der Originalquelle?",
+}
+
+
+def schreibe_bericht(pfad, meldungen, bericht, kw, analyse=None):
+    """Stufe 3. Prüfbericht, so einfach wie möglich:
+    1. Ampel: veröffentlichen ja/nein. 2. Nummerierte Sätze zum Lesen, je mit einer Ja/Nein-Frage.
+    3. Was automatisch geändert wurde, in ganzen Sätzen (eingeklappt).
+    Gibt die nummerierten Prüfpunkte zurück; beim Veröffentlichen kann man sie per Nummer streichen."""
     def e(t):
         return html.escape(str(t or ""))
-    bericht = list(dict.fromkeys(bericht))  # doppelte Einträge (zweiter Regeldurchlauf) nur einmal
-    farben = {"korrigiert": "#0a4a8f", "gestrichen": "#6b3f00", "markiert": "#6b3f00", "hinweis": "#4a4a4a", "fehler": "#8a0000"}
-    zeilen = []
+    bericht = list(dict.fromkeys(bericht))
+    jetzt = {a.get("index"): a for a in (analyse or {}).get("meldungen", [])}
+
+    def titel(index):
+        if not isinstance(index, int) or not 0 <= index < len(meldungen):
+            return "Ganzer Wochenüberblick"
+        return jetzt.get(index, {}).get("titel_de") or meldungen[index]["titel"]
+
+    # --- 1. Was muss ein Mensch lesen? Nur Warnungen, deren Satz noch im Entwurf steht ---
+    pruefpunkte = []
     for index, feld, art, text in bericht:
-        titel = meldungen[index]["titel"] if isinstance(index, int) and 0 <= index < len(meldungen) else "–"
-        zeilen.append(f"<tr><td>{e(titel)}</td><td>{e(feld)}</td>"
-                      f"<td style='color:{farben.get(art, '#222')};font-weight:700'>{e(art)}</td><td>{e(text)}</td></tr>")
-    markiert = sum(1 for b in bericht if b[2] in ("markiert", "fehler"))
-    kopf = (f"<p><strong>{len(bericht)} Einträge</strong>, davon <strong>{markiert}</strong> zum Nachsehen "
-            "(markiert oder Fehler). Korrekturen und Streichungen sind bereits im Entwurf umgesetzt.</p>")
-    inhalt = ("<table><tr><th>Meldung</th><th>Feld</th><th>Art</th><th>Details</th></tr>" + "".join(zeilen) + "</table>"
-              if zeilen else "<p>Keine Auffälligkeiten.</p>")
+        if art != "markiert" or feld not in FELDER:
+            continue
+        satz = jetzt.get(index, {}).get(feld, "")
+        muster = next((m for m, erkl in WARNUNGEN if erkl == text), None)
+        if not satz or (muster and not re.search(muster, satz)):
+            continue
+        if any(p["index"] == index and p["feld"] == feld for p in pruefpunkte):
+            continue
+        pruefpunkte.append({"nr": len(pruefpunkte) + 1, "index": index, "feld": feld, "satz": satz,
+                            "frage": PRUEFFRAGEN.get(text, "Stimmt dieser Satz?")})
+
+    ki_ausfall = any(f == "KI" and not isinstance(i, int) for i, f, a, _ in bericht if a == "fehler")
+
+    # --- 2. Was wurde automatisch geändert? In ganzen Sätzen ---
+    aenderungen = {}
+    for index, feld, art, text in bericht:
+        if art in ("markiert", "hinweis") or (feld == "KI" and not isinstance(index, int)):
+            continue
+        ort = f"im Abschnitt „{ABSCHNITT[feld]}“" if feld in ABSCHNITT else ""
+        text = str(text)
+        if feld == "weiterlesen":
+            satz = text.replace("passte nicht", "entfernt, weil er nicht zum Thema passte.")
+        elif feld == "KI":
+            satz = "Keine Zusammenfassung erstellt, die Meldung erscheint nur mit Titel. Veröffentlichen ist trotzdem möglich."
+        elif art == "fehler":
+            satz = f"Technischer Fehler: {text}"
+        elif text.startswith("vorher: ") and art == "gestrichen":
+            satz = f"Satz {ort} gelöscht, weil die Quelle ihn nicht belegt: {text[8:]}"
+        elif text.startswith("vorher: "):
+            satz = f"Satz {ort} umformuliert, damit er zur Quelle passt. Vorher stand dort: {text[8:]}"
+        else:
+            satz = f"{text} {ort}."
+        aenderungen.setdefault(titel(index), []).append(satz.strip())
+
+    # --- 3. Seite zusammensetzen ---
+    if ki_ausfall:
+        ampel = ("stopp", "⛔", "Nicht veröffentlichen.",
+                 "Die KI hat in diesem Lauf nicht geantwortet. Der Entwurf enthält nur Überschriften. "
+                 "Bitte den Ablauf „Wochen-Digest“ später noch einmal starten.")
+    elif pruefpunkte:
+        n = len(pruefpunkte)
+        ampel = ("lesen", "⚠️", f"Bitte {'einen Satz' if n == 1 else f'{n} Sätze'} kurz lesen.",
+                 "Danach kannst du veröffentlichen.")
+    else:
+        ampel = ("ok", "✅", "Alles in Ordnung. Du kannst veröffentlichen.",
+                 "Die Prüfung hat nichts gefunden, was du ansehen musst.")
+    teile = [f"<div class='ampel {ampel[0]}'><span class='symbol' aria-hidden='true'>{ampel[1]}</span>"
+             f"<div><p class='gross'>{ampel[2]}</p><p>{ampel[3]}</p></div></div>"]
+
+    if pruefpunkte and not ki_ausfall:
+        teile.append(
+            "<h2>So gehst du vor</h2><ol class='schritte'>"
+            "<li>Lies jeden Satz unten und beantworte die Frage. Im Zweifel öffne die Quelle.</li>"
+            "<li>Merke dir die Nummern der Sätze, die nicht stimmen.</li>"
+            "<li>Veröffentlichen: In GitHub oben auf <b>Actions</b>, links auf <b>Wochenüberblick veröffentlichen</b>, "
+            "rechts auf <b>Run workflow</b>. Es öffnet sich das Feld <b>Sätze streichen</b>: "
+            "Nummern eintragen (z. B. <b>1, 3</b>) oder leer lassen. Dann auf den grünen Knopf <b>Run workflow</b>.</li></ol>"
+            "<h2>Diese Sätze bitte lesen</h2>")
+        for p in pruefpunkte:
+            m = meldungen[p["index"]] if isinstance(p["index"], int) else {}
+            link = f" <a href='{e(m.get('link'))}'>Quelle öffnen</a>" if m.get("link") else ""
+            teile.append(
+                f"<section class='satz'><p class='nr'>Satz Nr. {p['nr']}</p>"
+                f"<blockquote>{e(p['satz'])}</blockquote>"
+                f"<p class='frage'><b>Frage:</b> {e(p['frage'])}{link}</p>"
+                f"<p class='herkunft'>Aus der Meldung „{e(titel(p['index']))}“, Abschnitt „{e(ABSCHNITT.get(p['feld'], p['feld']))}“</p>"
+                "<div class='wahl'>"
+                "<p><span aria-hidden='true'>✔</span> <b>Stimmt:</b> nichts tun.</p>"
+                f"<p><span aria-hidden='true'>✘</span> <b>Stimmt nicht:</b> beim Veröffentlichen die Nummer <b>{p['nr']}</b> eintragen.</p>"
+                "</div></section>")
+
+    if aenderungen:
+        anzahl = sum(len(v) for v in aenderungen.values())
+        teile.append(f"<details><summary>Was die Prüfung schon selbst korrigiert hat ({anzahl}). "
+                     "Nur zur Info, du musst nichts tun.</summary>")
+        for t, saetze in aenderungen.items():
+            teile.append(f"<h3>{e(t)}</h3><ul>" + "".join(f"<li>{e(x)}</li>" for x in saetze) + "</ul>")
+        teile.append("</details>")
+
+    stil = """
+:root{--bg:#fbfaf7;--text:#1f1f1f;--grau:#5a5a5a;--karte:#fff;--linie:#dedad2;--blau:#0a4a8f;--blau-bg:#eef4fb;--gelb-bg:#fff4e0;--stopp-bg:#f6e8e8}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1b1d;--text:#ececec;--grau:#b5b5b5;--karte:#252528;--linie:#3a3a3e;--blau:#8cb8f0;--blau-bg:#1e2a3a;--gelb-bg:#3a2e14;--stopp-bg:#3a2222}}
+body{font:18px/1.6 "Atkinson Hyperlegible",Verdana,Arial,sans-serif;color:var(--text);background:var(--bg);max-width:40rem;margin:0 auto;padding:28px 16px}
+h1{font-size:1.5rem;margin:0 0 1rem}h2{font-size:1.2rem;margin:2rem 0 .7rem}h3{font-size:1rem;margin:1.2rem 0 .3rem}
+a{color:var(--blau)}
+.ampel{display:flex;gap:14px;align-items:flex-start;padding:16px 18px;border-radius:12px}
+.ampel.ok{background:var(--blau-bg)}.ampel.lesen{background:var(--gelb-bg)}.ampel.stopp{background:var(--stopp-bg)}
+.ampel p{margin:0}.ampel .gross{font-size:1.25rem;font-weight:700;margin-bottom:.2rem}.symbol{font-size:1.8rem;line-height:1}
+.schritte{padding-left:1.4rem}.schritte li{margin-bottom:.5rem}
+.satz{background:var(--karte);border:1px solid var(--linie);border-radius:12px;padding:14px 18px;margin:0 0 14px}
+.nr{margin:0;font-weight:700;color:var(--grau);font-size:.9rem}
+blockquote{margin:.4rem 0 .6rem;font-size:1.15rem;font-weight:700}
+.frage{margin:0 0 .4rem}.herkunft{margin:0;color:var(--grau);font-size:.9rem}
+.intro{color:var(--grau);margin:-.4rem 0 1.2rem}
+.wahl{display:flex;flex-wrap:wrap;gap:8px;margin-top:.8rem}
+.wahl p{flex:1 1 13rem;margin:0;padding:8px 12px;border:1px solid var(--linie);border-radius:8px;font-size:.95rem}
+.satz .nr{display:inline-block;background:var(--gelb-bg);color:var(--text);padding:2px 10px;border-radius:99px}
+details{margin-top:2rem;border-top:1px solid var(--linie);padding-top:.8rem}summary{cursor:pointer;font-weight:700}
+details li{margin-bottom:.4rem;color:var(--grau)}
+"""
     pfad.write_text(
-        "<!doctype html><html lang='de'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
-        f"<title>Prüfbericht KW {kw}</title><style>body{{font:16px/1.5 Verdana,Arial,sans-serif;color:#222;background:#fbfaf7;"
-        "max-width:60rem;margin:0 auto;padding:24px 16px}}table{{border-collapse:collapse;width:100%}}"
-        "td,th{{border-bottom:1px solid #ccc;padding:6px;text-align:left;vertical-align:top}}</style></head>"
-        f"<body><h1>Prüfbericht Wochenüberblick, KW {kw}</h1>{kopf}{inhalt}</body></html>",
+        "<!doctype html><html lang='de'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        f"<title>Prüfbericht KW {kw}</title>"
+        "<link href='https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap' rel='stylesheet'>"
+        f"<style>{stil}</style></head><body><h1>Prüfbericht Wochenüberblick, KW {kw}</h1>"
+        "<p class='intro'>Die KI hat den Wochenüberblick geschrieben und danach selbst geprüft. "
+        "Diese Seite zeigt dir nur, was du noch entscheiden musst.</p>"
+        + "".join(teile) + "</body></html>",
         encoding="utf-8")
+
+    kurz = [f"# {ampel[1]} {ampel[2]}", "", ampel[3], ""]
+    if pruefpunkte and not ki_ausfall:
+        kurz += ["## Diese Sätze bitte lesen", ""]
+        for p in pruefpunkte:
+            m = meldungen[p["index"]] if isinstance(p["index"], int) else {}
+            kurz += [f"**Satz Nr. {p['nr']}:** {p['satz']}  ",
+                     f"Frage: {p['frage']} [Quelle öffnen]({m.get('link', '')})  ",
+                     f"Aus: „{titel(p['index'])}“ ({ABSCHNITT.get(p['feld'], p['feld'])})", ""]
+        kurz += ["Stimmt ein Satz nicht, beim Veröffentlichen seine Nummer ins Feld „Sätze streichen“ eintragen.", ""]
+    kurz += ["Vollständiger Prüfbericht und Entwürfe: unten auf dieser Seite unter „Artifacts“ → „entwurf“."]
+    zusammenfassung = os.environ.get("GITHUB_STEP_SUMMARY")
+    if zusammenfassung:
+        with open(zusammenfassung, "a", encoding="utf-8") as f:
+            f.write("\n".join(kurz) + "\n")
+    return pruefpunkte
