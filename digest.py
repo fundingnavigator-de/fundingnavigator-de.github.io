@@ -255,6 +255,7 @@ ANBIETER = {
     "gemini": {
         "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         "modell": "gemini-flash-latest",   # Sammelname von Google: zeigt immer auf das neueste Flash-Modell
+        "pause": 15,
         "schluessel": "GEMINI_API_KEY",
     },
     "openrouter": {
@@ -307,6 +308,7 @@ def neuestes_claude_modell(linie, schluessel):
 
 
 ABGELEHNT = {}  # Modell -> Einstellungen, die es ablehnt (z. B. "temperature")
+GRENZ_TREFFER = [0]  # wie oft im ganzen Lauf eine Mengengrenze (429) kam
 GENUTZTE_MODELLE = set()  # welche Modelle tatsächlich geantwortet haben (für den Prüfbericht)
 VERBRAUCH = {}            # Modell -> [Eingabe-Tokens, Ausgabe-Tokens, Anfragen]
 
@@ -388,9 +390,17 @@ def frage_llm(einstellungen, prompt):
             letzter_fehler = f"Verbindung: {fehler}"
             time.sleep(20)
             continue
-        if antwort.status_code in (429, 529):  # Grenze erreicht oder überlastet: kurz warten, neu versuchen
-            letzter_fehler = "429 Gratisgrenze"
-            time.sleep(60)
+        if antwort.status_code in (429, 529):  # Grenze erreicht oder überlastet
+            letzter_fehler = f"{antwort.status_code}: {antwort.text[:300]}"
+            print(f"   ! Anbieter-Grenze erreicht (Versuch {versuch + 1}): {antwort.text[:200]}")
+            # Tageskontingent aufgebraucht: Warten hilft heute nicht mehr
+            if re.search(r"per day|PerDay|daily|quota", antwort.text, re.I) and "minute" not in antwort.text.lower():
+                raise AnbieterGesperrt(f"Tageskontingent des Anbieters aufgebraucht, morgen erneut versuchen ({letzter_fehler})")
+            GRENZ_TREFFER[0] += 1
+            if GRENZ_TREFFER[0] > 8:  # insgesamt zu oft an der Grenze: abbrechen statt stundenlang warten
+                raise AnbieterGesperrt(f"Anbieter lehnt wegen Mengengrenze dauerhaft ab ({letzter_fehler})")
+            warten = antwort.headers.get("retry-after", "") if hasattr(antwort, "headers") else ""
+            time.sleep(min(int(float(warten)), 120) if warten.replace(".", "", 1).isdigit() else 60)
             continue
         if antwort.status_code >= 400:
             letzter_fehler = f"{antwort.status_code}: {antwort.text[:300]}"

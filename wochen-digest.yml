@@ -1,0 +1,39 @@
+name: Wochen-Digest
+
+# Erzeugt jede Woche einen ENTWURF samt Prüfbericht. Verschickt und veröffentlicht nichts.
+# Freigabe danach über den Ablauf "Wochenüberblick veröffentlichen".
+
+on:
+  schedule:
+    # Jeden Montag um 6:17 Uhr UTC (= 7:17 Uhr Winterzeit, 8:17 Uhr Sommerzeit)
+    - cron: "17 6 * * 1"
+  workflow_dispatch:     # Start per Knopfdruck, mit Wahl des Sprachmodells
+    inputs:
+      anbieter:
+        description: "Welches Sprachmodell? groq = bisher, mistral = Mistral AI (EU), gemini = Google, claude = neuestes Claude Sonnet, claude-haiku = neuestes Claude Haiku (beide kosten Guthaben)"
+        type: choice
+        options: [groq, mistral, gemini, claude, claude-haiku]
+        default: groq
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30   # hängt ein Anbieter, bricht der Lauf spätestens nach 30 Minuten ab
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -u digest.py   # -u: Ausgaben sofort ins Protokoll schreiben, nicht erst am Ende
+        env:
+          LLM_ANBIETER: ${{ inputs.anbieter || 'groq' }}   # beim wöchentlichen Lauf: groq
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: entwurf
+          path: ausgabe/
