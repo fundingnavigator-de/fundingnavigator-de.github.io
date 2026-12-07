@@ -39,6 +39,21 @@ WARNUNGEN = [
 
 BELEGFELDER = ["was", "warum", "bedeutung"]
 
+ABKUERZUNG = re.compile(r"(?:\b(?:bzw|ca|Nr|Abs|Art|bspw|ggf|inkl|vgl|evtl|Mio|Mrd|Prof|Dr|Hrsg)\.|\b[A-Za-z]\.)$")
+
+
+def saetze(text):
+    """Zerlegt Text in Sätze, ohne bei Abkürzungen wie „z. B.“ oder „u. a.“ zu trennen."""
+    teile, aktuell = [], ""
+    for stueck in re.split(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ„\"(0-9])", (text or "").strip()):
+        aktuell = f"{aktuell} {stueck}".strip() if aktuell else stueck
+        if not ABKUERZUNG.search(aktuell):
+            teile.append(aktuell)
+            aktuell = ""
+    if aktuell:
+        teile.append(aktuell)
+    return [s for s in teile if s]
+
 
 def _normal(text):
     """Vereinheitlicht Text für den wörtlichen Vergleich: Kleinschreibung, Leerzeichen,
@@ -95,7 +110,7 @@ def pruefe_hintergrund(meldungen, analyse, quelltext):
         quelle = _normal(quelltext(meldungen[i]))
         quelle_ziffern = re.sub(r"[.\s]", "", quelle)
         behalten = []
-        for satz in re.split(r"(?<=[.!?])\s+", a["hintergrund"].strip()):
+        for satz in saetze(a["hintergrund"]):
             n = _normal(satz)
             zahlen = [z.replace(".", "") for z in re.findall(r"\d[\d.]*\d|\d", n)]
             fremde_zahl = any(z not in quelle_ziffern for z in zahlen)
@@ -104,6 +119,45 @@ def pruefe_hintergrund(meldungen, analyse, quelltext):
             if fremde_zahl or fremde_gruppe:
                 grund = "eine Zahl" if fremde_zahl else "eine Zielgruppe"
                 bericht.append((i, "hintergrund", "gestrichen", f"vorher: „{satz}“"))
+            else:
+                behalten.append(satz)
+        a["hintergrund"] = " ".join(behalten)
+    return bericht
+
+
+# Grundbegriffe, die Forschungsreferent:innen kennen: Erklärsätze dazu haben keinen Mehrwert
+GRUNDBEGRIFFE = [
+    "DFG", "Deutsche Forschungsgemeinschaft", "Deutschen Forschungsgemeinschaft", "ERC", "European Research Council",
+    "Europäische Forschungsrat", "Europäischen Forschungsrat", "Horizon Europe", "Horizont Europa",
+    "EU-Kommission", "Europäische Kommission", "Kommission", "BMFTR", "Bundesministerium", "ZIM",
+    "Förderrichtlinie", "Richtlinie", "Bekanntmachung", "Aktionsplan", "Start-ups", "Start-up",
+    "Forschungsrahmenprogramm", "Rahmenprogramm", "Graduiertenkolleg", "Graduiertenkollegs",
+    "Sonderforschungsbereich", "Exzellenzstrategie", "Europäische Forschungsraum", "Europäischen Forschungsraum",
+    "Forschungsinfrastrukturen", "Senatskommission", "Senatskommissionen", "Initiative",
+]
+_GRUND = "|".join(sorted((re.escape(b) for b in GRUNDBEGRIFFE), key=len, reverse=True))
+ERKLAERSATZ = re.compile(
+    rf"^(?:(?:Der|Die|Das|Ein|Eine)\s+)?(?:[\wÄÖÜäöüß-]+\s+){{0,3}}?(?:{_GRUND})\b(?:\s*\([^)]*\))?"
+    rf"(?:\s+[\wÄÖÜäöüß-]+){{0,5}}?\s+"
+    rf"(ist|sind|fördert|fördern|bündelt|bezeichnet|meint|steht für|legt|berät|beraten)\b")
+FOLGESATZ = re.compile(r"^(Er|Sie|Es)\s+(ist|sind|gehört|fördert)\b")
+
+
+def entferne_grundwissen(analyse):
+    """Stufe 1c, mechanisch: Sätze im Hintergrund, die nur einen Grundbegriff erklären
+    (z. B. „Die DFG ist die größte Forschungsförderorganisation …“), werden gestrichen.
+    Bleibt nichts übrig, entfällt der Hintergrund ganz."""
+    bericht = []
+    for a in analyse.get("meldungen", []):
+        if not a.get("hintergrund"):
+            continue
+        behalten, vorher_gestrichen = [], False
+        for satz in saetze(a["hintergrund"]):
+            gestrichen = bool(ERKLAERSATZ.search(satz)) or (vorher_gestrichen and bool(FOLGESATZ.search(satz)))
+            vorher_gestrichen = gestrichen
+            if gestrichen:
+                bericht.append((a.get("index"), "hintergrund", "gestrichen",
+                                f"Grundwissen ohne Mehrwert gelöscht: „{satz}“"))
             else:
                 behalten.append(satz)
         a["hintergrund"] = " ".join(behalten)

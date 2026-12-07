@@ -380,7 +380,7 @@ offen sind, schreibe das so: "Auswirkungen noch offen; beobachten, ob ...".
 Stil für "was", "warum" und "bedeutung": Telegrammstil. Stichpunktartig, ohne Füllwörter,
 ohne Artikel wo verzichtbar, Fakten zuerst, höchstens etwa 20 Wörter pro Feld.
 Beispiel: "Laufzeit 2027-2031, 50 Mio. €; antragsberechtigt: Universitäten und Hochschulen in BW; Frist 15.03.2027."
-"hintergrund" dagegen in kurzen, vollständigen Sätzen, damit Neulinge folgen können.
+"hintergrund" dagegen in kurzen, vollständigen Sätzen, für erfahrene Leser:innen (Grundbegriffe nicht erklären).
 Begriffe: Orientiere dich an der Terminologie der DFG. Schreibe immer "Universitäten und Hochschulen",
 nie nur "Universitäten" oder nur "Hochschulen" (Ausnahme: die Quelle meint ausdrücklich nur eine Gruppe).
 Nie "Uni" oder "Uni-...". Keine englischen Mischwörter wie "Gene-Tech", sondern deutsche Fachbegriffe.
@@ -449,7 +449,7 @@ JSON-Form:
   "warum": "Telegrammstil: Warum wichtig, welcher größere Zusammenhang? Nur, was die Quelle selbst als Ziel oder Grund nennt; sonst \"\".",
   "bedeutung": "Telegrammstil: Was heißt das konkret für Universitäten, Hochschulen oder Forschende (wer kann was nutzen, beantragen, muss was tun)? NUR ausfüllen, wenn die Quelle das selbst nennt. Argumente oder Begründungen des Absenders gehören NICHT hierher. Sonst \"\". Nie vermuten.",
   "belege": {{"was": "wörtliches Zitat aus Titel, Text oder Originalseite, das die Angaben in \"was\" stützt", "warum": "wörtliches Zitat für \"warum\"", "bedeutung": "wörtliches Zitat für \"bedeutung\""}},
-  "hintergrund": "2-3 Sätze, die Begriffe und Zusammenhänge allgemein erklären (z. B. was ist ein Graduiertenkolleg, was ist Horizon Europe). KEINE Angaben zu dieser konkreten Maßnahme: keine Zielgruppen, Antragsberechtigten, Beträge, Fristen oder Daten, die nicht wörtlich in der Quelle stehen.",
+  "hintergrund": "0 bis 2 Sätze für ERFAHRENE Forschungsreferent:innen. Grundbegriffe der Forschungsförderung NICHT erklären (z. B. DFG, ERC, Horizon Europe, EU-Kommission, BMFTR, ZIM, Förderrichtlinie, Aktionsplan, Start-up, Rahmenprogramm, Graduiertenkolleg). Nur erklären, was auch Fachleute nicht sofort kennen (z. B. ITER, EIC Fusion Challenge, Netzwerk Biologische Sicherheit, Sicherheitsstufe S1, EP PerMed). Hat ein Hintergrund keinen echten Mehrwert, leer lassen (\"\"). KEINE Angaben zu dieser konkreten Maßnahme: keine Zielgruppen, Antragsberechtigten, Beträge, Fristen oder Daten, die nicht wörtlich in der Quelle stehen.",
   "weiterlesen": [bis zu 2 ids aus der Liste "Weiterlesen", die den Hintergrund vertiefen; keine passende: []]
 }}]}}
 
@@ -773,8 +773,9 @@ a:focus{outline:3px solid var(--akzent);outline-offset:2px}
 .quelle{color:var(--leise);font-size:.95rem;margin:0 0 8px}
 .punkt{margin:0 0 6px}
 .punkt strong{display:inline}
-.hintergrund{background:var(--kasten);border-radius:8px;padding:12px 16px;margin:12px -16px 0;max-width:none;font-size:.92rem;color:var(--leise)}
-.hintergrund strong{color:var(--ink)}
+details.hintergrund{background:var(--kasten);border-radius:8px;padding:8px 16px;margin:12px -16px 0;max-width:none;font-size:.92rem;color:var(--leise)}
+details.hintergrund summary{cursor:pointer;font-weight:700;color:var(--ink);text-decoration:none}
+details.hintergrund p{margin:6px 0 4px}
 .belege{color:var(--leise);font-size:.95rem}
 .belege a{white-space:nowrap;margin-right:6px}
 ul.trend{margin:0;padding-left:1.2em}
@@ -862,11 +863,14 @@ def baue_html(profil, auswahl, analyse, themen_titel, kw, meldungen_alle):
             teile.append(f'<p class="punkt"><strong>Warum wichtig:</strong> {e(m["warum"])}</p>')
         if m.get("bedeutung"):
             teile.append(f'<p class="punkt"><strong>Für die Praxis:</strong> {e(m["bedeutung"])}</p>')
-        if erkl and m.get("hintergrund"):
+        if erkl:
+            if m.get("hintergrund"):  # aufklappbar: nur wer mehr wissen will, klickt
+                teile.append('<details class="hintergrund"><summary>Hintergrund</summary>'
+                             f'<p>{e(m["hintergrund"])}</p></details>')
             mehr = weiterlesen_fuer(m)
-            links = (' <span class="mehr">Mehr dazu: ' + ", ".join(f'<a href="{e(w["url"])}">{e(w["titel"])}</a>' for w in mehr)
-                     + "</span>") if mehr else ""
-            teile.append(f'<p class="hintergrund"><strong>Hintergrund:</strong> {e(m["hintergrund"])}{links}</p>')
+            if mehr:
+                teile.append('<p class="mehr">Mehr dazu: '
+                             + ", ".join(f'<a href="{e(w["url"])}">{e(w["titel"])}</a>' for w in mehr) + "</p>")
         return "".join(teile) + "</article>"
 
     def zeile(m):
@@ -1125,6 +1129,7 @@ def main():
         kandidaten_weiterlesen(meldungen, analyse)
         bericht += pruefung.pruefe_belege(meldungen, analyse, quelltext)  # Zitat muss wörtlich in der Quelle stehen
         bericht += pruefung.pruefe_hintergrund(meldungen, analyse, quelltext)  # keine erfundenen Zahlen/Zielgruppen
+        bericht += pruefung.entferne_grundwissen(analyse)  # keine Erklärungen von Grundbegriffen
         bericht += pruefung.regel_korrekturen(meldungen, analyse)
         time.sleep(PAUSE)
         bericht += pruefung.ki_pruefung(meldungen, analyse, einstellungen, frage_llm, WEITERLESEN, pause=PAUSE)
