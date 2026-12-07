@@ -7,7 +7,13 @@ on:
   schedule:
     # Jeden Montag um 6:17 Uhr UTC (= 7:17 Uhr Winterzeit, 8:17 Uhr Sommerzeit)
     - cron: "17 6 * * 1"
-  workflow_dispatch: {}  # erlaubt einen Start per Knopfdruck
+  workflow_dispatch:     # Start per Knopfdruck, mit Wahl des Sprachmodells
+    inputs:
+      anbieter:
+        description: "Welches Sprachmodell? groq = bisher, mistral = Mistral AI (EU)"
+        type: choice
+        options: [groq, mistral]
+        default: groq
 
 jobs:
   digest:
@@ -20,8 +26,9 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python digest.py
         env:
-          LLM_ANBIETER: groq   # später: gemini
+          LLM_ANBIETER: ${{ inputs.anbieter || 'groq' }}   # beim wöchentlichen Lauf: groq
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - uses: actions/upload-artifact@v4
         if: always()
