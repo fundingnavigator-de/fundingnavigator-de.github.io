@@ -252,7 +252,7 @@ ANBIETER = {
     },
     "gemini": {
         "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "modell": "gemini-2.5-flash",
+        "modell": "gemini-3.5-flash-lite",   # von Google empfohlen (Stand Dez. 2026)
         "schluessel": "GEMINI_API_KEY",
     },
     "openrouter": {
@@ -286,6 +286,9 @@ def llm_einstellungen():
     return a["url"], modell, schluessel
 
 
+ABGELEHNT = {}  # Modell -> Einstellungen, die es ablehnt (z. B. "temperature")
+
+
 class AnbieterGesperrt(RuntimeError):
     """Schlüssel ungültig, kein Tarif/Guthaben oder Modell unbekannt: Wiederholen ist zwecklos."""
 
@@ -299,7 +302,9 @@ def frage_llm(einstellungen, prompt):
     url, modell, schluessel = einstellungen
     letzter_fehler = ""
     anthropic = "api.anthropic.com" in url  # eigene Schnittstelle, nicht OpenAI-kompatibel
-    for versuch in range(4):
+    weglassen = ABGELEHNT.setdefault(modell, set())  # vom Modell abgelehnte Einstellungen, gilt für den ganzen Lauf
+    voriger_400 = ""
+    for versuch in range(5):
         daten = {
             "model": modell,
             "messages": [{"role": "user", "content": prompt}],
@@ -313,6 +318,8 @@ def frage_llm(einstellungen, prompt):
             if versuch < 2:
                 daten["response_format"] = {"type": "json_object"}
             kopf = {"Authorization": f"Bearer {schluessel}", "Content-Type": "application/json"}
+        for name in weglassen:
+            daten.pop(name, None)
         try:
             antwort = requests.post(url, headers=kopf, json=daten, timeout=300)
         except requests.RequestException as fehler:
@@ -326,6 +333,24 @@ def frage_llm(einstellungen, prompt):
         if antwort.status_code >= 400:
             letzter_fehler = f"{antwort.status_code}: {antwort.text[:300]}"
             print(f"   ! Anbieter-Fehler (Versuch {versuch + 1}): {letzter_fehler}")
+            if antwort.status_code == 400:
+                # Lehnt das Modell eine Einstellung ab, ohne sie erneut versuchen
+                abgelehnt = [n for n in ("temperature", "response_format", "max_tokens", "system")
+                             if n in antwort.text and n in daten and n not in weglassen]
+                if abgelehnt:
+                    weglassen.update(abgelehnt)
+                    print(f"   ! Modell lehnt {', '.join(abgelehnt)} ab, versuche ohne")
+                    continue
+                # Derselbe Formfehler zweimal hintereinander: Wiederholen ist zwecklos
+                if "json_validate_failed" not in antwort.text and antwort.text == voriger_400:
+                    raise AnbieterGesperrt(f"Anfrage wird abgelehnt ({letzter_fehler})")
+                voriger_400 = antwort.text
+            # Modell abgeschaltet, aber der Anbieter nennt einen Nachfolger: einmal damit versuchen
+            nachfolger = re.search(r"use (?:models/)?([A-Za-z0-9][\w.\-]+)", antwort.text) if antwort.status_code == 404 else None
+            if nachfolger and nachfolger.group(1) != modell:
+                print(f"   ! Modell {modell} nicht mehr verfügbar, nehme den vom Anbieter genannten Nachfolger {nachfolger.group(1)}")
+                modell = nachfolger.group(1)
+                continue
             if antwort.status_code in (401, 402, 403, 404):  # Schlüssel, Tarif oder Modell: Wiederholen hilft nicht
                 grund = {401: "Schlüssel ungültig", 402: "kein Tarif oder Guthaben beim Anbieter aktiv",
                          403: "Zugriff verweigert", 404: "Modell oder Adresse unbekannt"}[antwort.status_code]
