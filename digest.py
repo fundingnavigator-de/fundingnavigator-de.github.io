@@ -314,10 +314,11 @@ VERBRAUCH = {}            # Modell -> [Eingabe-Tokens, Ausgabe-Tokens, Anfragen]
 
 # US-Dollar je 1 Million Tokens (Eingabe, Ausgabe). Quelle: Preisliste von Anthropic, Stand Dez. 2026.
 # Gilt für die ganze Modelllinie; ändert Anthropic die Preise, hier anpassen.
+# Dritter Wert: Faktor für Lesen aus dem Zwischenspeicher. Speichern kostet das 1,25-Fache der Eingabe.
 PREISE = {
-    "claude-opus": (4.00, 20.00),
-    "claude-sonnet": (2.00, 10.00),
-    "claude-haiku": (0.10, 0.50),   # bis 100.000 Tokens pro Anfrage; unsere Anfragen liegen weit darunter
+    "claude-opus": (4.00, 20.00, 0.10),
+    "claude-sonnet": (2.00, 10.00, 0.05),
+    "claude-haiku": (0.10, 0.50, 0.10),   # bis 100.000 Tokens pro Anfrage; unsere Anfragen liegen weit darunter
 }
 PREISSTAND = "Preisliste Anthropic, Stand Dez. 2026"
 
@@ -335,12 +336,16 @@ def kosten_text():
     if not VERBRAUCH:
         return ""
     teile, summe, bekannt = [], 0.0, True
-    for modell, (ein, aus, n) in sorted(VERBRAUCH.items()):
+    gespart = 0.0
+    for modell, werte in sorted(VERBRAUCH.items()):
+        ein, aus, n, schreiben, lesen = (list(werte) + [0, 0])[:5]
         preis = next((p for k, p in PREISE.items() if modell.startswith(k)), None)
         if preis:
-            summe += ein / 1e6 * preis[0] + aus / 1e6 * preis[1]
+            summe += (ein + schreiben * 1.25 + lesen * preis[2]) / 1e6 * preis[0] + aus / 1e6 * preis[1]
+            gespart += lesen * (1 - preis[2]) / 1e6 * preis[0] - schreiben * 0.25 / 1e6 * preis[0]
         elif modell.startswith(("claude", "gpt-4", "gpt-5", "o1", "o3")):
             bekannt = False  # kostenpflichtig, aber kein Preis hinterlegt
+        ein += schreiben + lesen
         teile.append(f"{n} Anfragen, {tausender(ein)} Tokens Eingabe, {tausender(aus)} Tokens Ausgabe")
     if not bekannt:
         kosten = "Kosten unbekannt (kein Preis hinterlegt)"
@@ -350,7 +355,12 @@ def kosten_text():
         monat = summe * 52 / 12
         kosten = (f"Kosten dieses Laufs: ca. {dezimal(summe)} US-Dollar, bei wöchentlichem Lauf ca. {dezimal(monat)} "
                   f"US-Dollar im Monat ({PREISSTAND})")
+        if gespart > 0.005:
+            kosten += f". Durch Zwischenspeicher gespart: ca. {dezimal(gespart)} US-Dollar"
     return "; ".join(teile) + ". " + kosten
+
+
+TRENNER = "<<<WECHSELND>>>"  # alles davor ist bei jeder Anfrage gleich und kann zwischengespeichert werden
 
 
 class AnbieterGesperrt(RuntimeError):
@@ -369,9 +379,17 @@ def frage_llm(einstellungen, prompt):
     weglassen = ABGELEHNT.setdefault(modell, set())  # vom Modell abgelehnte Einstellungen, gilt für den ganzen Lauf
     voriger_400 = ""
     for versuch in range(5):
+        fest, _, wechselnd = prompt.partition(TRENNER) if TRENNER in prompt else ("", "", prompt)
+        if anthropic and fest:
+            # Prompt-Caching: der feste Anfangsteil wird 5 Minuten bei Anthropic gespeichert und
+            # bei jeder weiteren Anfrage für einen Bruchteil des Preises wiederverwendet.
+            inhalt = [{"type": "text", "text": fest, "cache_control": {"type": "ephemeral"}},
+                      {"type": "text", "text": wechselnd}]
+        else:
+            inhalt = fest + wechselnd
         daten = {
             "model": modell,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [{"role": "user", "content": inhalt}],
             "temperature": 0.2 if versuch == 0 else 0.4,
         }
         if anthropic:
@@ -434,10 +452,12 @@ def frage_llm(einstellungen, prompt):
             genutzt = str(daten_antwort.get("model") or modell)
             GENUTZTE_MODELLE.add(genutzt)
             u = daten_antwort.get("usage") or {}
-            v = VERBRAUCH.setdefault(genutzt, [0, 0, 0])
+            v = VERBRAUCH.setdefault(genutzt, [0, 0, 0, 0, 0])
             v[0] += int(u.get("input_tokens") or u.get("prompt_tokens") or 0)
             v[1] += int(u.get("output_tokens") or u.get("completion_tokens") or 0)
             v[2] += 1
+            v[3] += int(u.get("cache_creation_input_tokens") or 0)   # neu gespeichert
+            v[4] += int(u.get("cache_read_input_tokens") or 0)       # aus dem Zwischenspeicher
             if anthropic:
                 text = "".join(b.get("text", "") for b in antwort.json()["content"] if b.get("type") == "text")
             else:
@@ -547,7 +567,7 @@ Weiterlesen (nur diese ids verwenden, keine eigenen Links):
 {seitenliste}
 
 Meldungen:
-{eintraege}"""
+<<<WECHSELND>>>{eintraege}"""
         return prompt
 
     # Schritt A: Meldungen portionsweise einordnen (passt in die Gratisgrenzen).

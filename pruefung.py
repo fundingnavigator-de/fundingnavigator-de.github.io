@@ -252,7 +252,7 @@ Antworte nur mit JSON:
 }}]}}
 Nur Felder in "korrekturen" aufnehmen, die sich ändern.
 
-{chr(10).join(bloecke)}"""
+<<<WECHSELND>>>{chr(10).join(bloecke)}"""
         try:
             from digest import liste_aus_antwort, lies_index
             ergebnis = liste_aus_antwort(frage_llm(einstellungen, prompt), "pruefung")
